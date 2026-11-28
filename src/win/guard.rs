@@ -1,0 +1,424 @@
+//! Read observer: guard pages over the param rows the game reads when it builds an
+//! expedition. No game code is patched; a vectored exception handler notes the
+//! address, re-arms the page after one instruction (trap flag) and lets the game go on.
+//!
+//! The handler only touches fixed-size static tables (no allocation, no locks).
+
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use windows_sys::Win32::Foundation::{STATUS_GUARD_PAGE_VIOLATION, STATUS_SINGLE_STEP};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    AddVectoredExceptionHandler, EXCEPTION_POINTERS,
+};
+use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_GUARD};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+const PAGE: usize = 0x1000;
+const MAX_PAGES: usize = 64;
+const RING: usize = 16384;
+const THREADS: usize = 256;
+pub const CAPTURES: usize = 24;
+pub const CODE_BEFORE: usize = 96;
+pub const CODE_AFTER: usize = 160;
+pub const STACK_WORDS: usize = 32;
+
+const CONTINUE_EXECUTION: i32 = -1;
+const CONTINUE_SEARCH: i32 = 0;
+const TRAP_FLAG: u32 = 0x100;
+
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+static ARMED: AtomicBool = AtomicBool::new(false);
+static IGNORE_TID: AtomicU32 = AtomicU32::new(0);
+static IMAGE: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+static PAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static PAGES: [AtomicUsize; MAX_PAGES] = [const { AtomicUsize::new(0) }; MAX_PAGES];
+static PROTECT: [AtomicU32; MAX_PAGES] = [const { AtomicU32::new(0) }; MAX_PAGES];
+
+/// Watched byte ranges: [start, end).
+static WATCH: [[AtomicUsize; 2]; 2] = [
+    [AtomicUsize::new(0), AtomicUsize::new(0)],
+    [AtomicUsize::new(0), AtomicUsize::new(0)],
+];
+
+static EV_ADDR: [AtomicUsize; RING] = [const { AtomicUsize::new(0) }; RING];
+static EV_RIP: [AtomicUsize; RING] = [const { AtomicUsize::new(0) }; RING];
+static EV_SEQ: [AtomicU64; RING] = [const { AtomicU64::new(0) }; RING];
+static EV_WRITE: AtomicU64 = AtomicU64::new(0);
+/// Every guard hit on our pages, watched or not (drives the rate limit).
+static EV_HITS: AtomicU64 = AtomicU64::new(0);
+
+static PEND_TID: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
+static PEND_PAGE: [[AtomicUsize; 2]; THREADS] =
+    [const { [AtomicUsize::new(0), AtomicUsize::new(0)] }; THREADS];
+
+pub struct Capture {
+    pub rip: usize,
+    pub addr: usize,
+    pub regs: [u64; 16],
+    pub code: [u8; CODE_BEFORE + CODE_AFTER],
+    pub stack: [u64; STACK_WORDS],
+}
+
+/// Unique-RIP captures. A slot is claimed with CAP_STATE 0 -> 1, filled, then set to 2.
+static CAP_STATE: [AtomicU32; CAPTURES] = [const { AtomicU32::new(0) }; CAPTURES];
+static CAP_RIP: [AtomicUsize; CAPTURES] = [const { AtomicUsize::new(0) }; CAPTURES];
+static mut CAP_DATA: [Capture; CAPTURES] = [const {
+    Capture {
+        rip: 0,
+        addr: 0,
+        regs: [0; 16],
+        code: [0; CODE_BEFORE + CODE_AFTER],
+        stack: [0; STACK_WORDS],
+    }
+}; CAPTURES];
+
+fn page_index(addr: usize) -> Option<usize> {
+    let p = addr & !(PAGE - 1);
+    let n = PAGE_COUNT.load(Acquire);
+    (0..n).find(|&i| PAGES[i].load(Relaxed) == p)
+}
+
+fn watched(addr: usize) -> bool {
+    WATCH
+        .iter()
+        .any(|w| addr >= w[0].load(Relaxed) && addr < w[1].load(Relaxed))
+}
+
+fn guard(i: usize) {
+    let mut old = 0u32;
+    let prot = PROTECT[i].load(Relaxed) | PAGE_GUARD;
+    // SAFETY: the page belongs to a committed param allocation recorded at arm time.
+    unsafe { VirtualProtect(PAGES[i].load(Relaxed) as _, PAGE, prot, &mut old) };
+}
+
+fn unguard(i: usize) {
+    let mut old = 0u32;
+    // SAFETY: as above; restores the protection recorded at arm time.
+    unsafe {
+        VirtualProtect(
+            PAGES[i].load(Relaxed) as _,
+            PAGE,
+            PROTECT[i].load(Relaxed),
+            &mut old,
+        )
+    };
+}
+
+fn pending_slot(tid: u32, claim: bool) -> Option<usize> {
+    let h = (tid as usize).wrapping_mul(2654435761) % THREADS;
+    for k in 0..THREADS {
+        let i = (h + k) % THREADS;
+        let t = PEND_TID[i].load(Acquire);
+        if t == tid {
+            return Some(i);
+        }
+        if t == 0 {
+            if !claim {
+                return None;
+            }
+            if PEND_TID[i]
+                .compare_exchange(0, tid, AcqRel, Acquire)
+                .is_ok()
+            {
+                return Some(i);
+            }
+            if PEND_TID[i].load(Acquire) == tid {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+unsafe fn capture(
+    rip: usize,
+    addr: usize,
+    ctx: &windows_sys::Win32::System::Diagnostics::Debug::CONTEXT,
+) {
+    let (base, end) = (IMAGE[0].load(Relaxed), IMAGE[1].load(Relaxed));
+    if rip < base + CODE_BEFORE || rip + CODE_AFTER > end {
+        return;
+    }
+    for i in 0..CAPTURES {
+        let r = CAP_RIP[i].load(Acquire);
+        if r == rip {
+            return;
+        }
+        if r == 0 && CAP_RIP[i].compare_exchange(0, rip, AcqRel, Acquire).is_ok() {
+            if CAP_STATE[i]
+                .compare_exchange(0, 1, AcqRel, Acquire)
+                .is_err()
+            {
+                return;
+            }
+            // SAFETY: slot i is exclusively ours (state 1); the code range lies inside the
+            // game image, and the stack words above RSP belong to this thread's live stack.
+            let slot = &mut *ptr::addr_of_mut!(CAP_DATA[i]);
+            slot.rip = rip;
+            slot.addr = addr;
+            slot.regs = [
+                ctx.Rax, ctx.Rbx, ctx.Rcx, ctx.Rdx, ctx.Rsi, ctx.Rdi, ctx.Rbp, ctx.Rsp, ctx.R8,
+                ctx.R9, ctx.R10, ctx.R11, ctx.R12, ctx.R13, ctx.R14, ctx.R15,
+            ];
+            // Fault-proof copies (ReadProcessMemory fails instead of faulting).
+            let _ = super::mem::read_into(rip - CODE_BEFORE, &mut slot.code);
+            let words =
+                std::slice::from_raw_parts_mut(slot.stack.as_mut_ptr() as *mut u8, STACK_WORDS * 8);
+            let _ = super::mem::read_into(ctx.Rsp as usize, words);
+            CAP_STATE[i].store(2, Release);
+            return;
+        }
+    }
+}
+
+unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    let rec = &*(*info).ExceptionRecord;
+    let ctx = &mut *(*info).ContextRecord;
+    if rec.ExceptionCode == STATUS_GUARD_PAGE_VIOLATION {
+        let addr = rec.ExceptionInformation[1];
+        let Some(pi) = page_index(addr) else {
+            return CONTINUE_SEARCH;
+        };
+        EV_HITS.fetch_add(1, Relaxed);
+        let tid = GetCurrentThreadId();
+        if watched(addr) && tid != IGNORE_TID.load(Relaxed) {
+            let n = EV_WRITE.fetch_add(1, AcqRel);
+            let i = (n as usize) % RING;
+            EV_ADDR[i].store(addr, Relaxed);
+            EV_RIP[i].store(ctx.Rip as usize, Relaxed);
+            EV_SEQ[i].store(n + 1, Release);
+            capture(ctx.Rip as usize, addr, ctx);
+        }
+        // The OS removed the guard from this page; put it back after one instruction.
+        if ARMED.load(Acquire) {
+            if let Some(s) = pending_slot(tid, true) {
+                let page = PAGES[pi].load(Relaxed);
+                if PEND_PAGE[s][0].load(Relaxed) == 0 {
+                    PEND_PAGE[s][0].store(page, Relaxed);
+                } else {
+                    PEND_PAGE[s][1].store(page, Relaxed);
+                }
+                ctx.EFlags |= TRAP_FLAG;
+            }
+        }
+        return CONTINUE_EXECUTION;
+    }
+    if rec.ExceptionCode == STATUS_SINGLE_STEP {
+        let tid = GetCurrentThreadId();
+        let Some(s) = pending_slot(tid, false) else {
+            return CONTINUE_SEARCH;
+        };
+        let a = PEND_PAGE[s][0].swap(0, AcqRel);
+        let b = PEND_PAGE[s][1].swap(0, AcqRel);
+        if a == 0 && b == 0 {
+            return CONTINUE_SEARCH;
+        }
+        ctx.EFlags &= !TRAP_FLAG;
+        if ARMED.load(Acquire) {
+            for p in [a, b] {
+                if let Some(i) = (p != 0).then(|| page_index(p)).flatten() {
+                    guard(i);
+                }
+            }
+        }
+        return CONTINUE_EXECUTION;
+    }
+    CONTINUE_SEARCH
+}
+
+/// Install the handler once and arm guard pages over the watched ranges.
+/// `ranges` must lie in committed heap memory that stays allocated for the process lifetime.
+pub fn arm(
+    image: (usize, usize),
+    ranges: &[(usize, usize)],
+    ignore_tid: u32,
+) -> Result<usize, String> {
+    if PAGE_COUNT.load(Acquire) != 0 {
+        return Err("observer already armed".into());
+    }
+    IMAGE[0].store(image.0, Relaxed);
+    IMAGE[1].store(image.1, Relaxed);
+    IGNORE_TID.store(ignore_tid, Relaxed);
+    let mut pages = Vec::new();
+    for (k, &(s, e)) in ranges.iter().take(2).enumerate() {
+        WATCH[k][0].store(s, Relaxed);
+        WATCH[k][1].store(e, Relaxed);
+        let mut p = s & !(PAGE - 1);
+        while p < e {
+            if !pages.contains(&p) {
+                pages.push(p);
+            }
+            p += PAGE;
+        }
+    }
+    if pages.len() > MAX_PAGES {
+        return Err(format!("{} pages to watch, limit {MAX_PAGES}", pages.len()));
+    }
+    for (i, &p) in pages.iter().enumerate() {
+        let m = super::mem::query(p).ok_or("VirtualQuery failed")?;
+        if m.Protect & PAGE_GUARD != 0 {
+            return Err(format!("page {p:#x} is already guarded by someone else"));
+        }
+        PAGES[i].store(p, Relaxed);
+        PROTECT[i].store(m.Protect, Relaxed);
+    }
+    PAGE_COUNT.store(pages.len(), Release);
+    if !INSTALLED.swap(true, AcqRel) {
+        // SAFETY: handler is a valid PVECTORED_EXCEPTION_HANDLER for the process lifetime.
+        let h = unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
+        if h.is_null() {
+            PAGE_COUNT.store(0, Release);
+            return Err("AddVectoredExceptionHandler failed".into());
+        }
+    }
+    rearm();
+    Ok(pages.len())
+}
+
+pub fn rearm() {
+    ARMED.store(true, Release);
+    for i in 0..PAGE_COUNT.load(Acquire) {
+        guard(i);
+    }
+}
+
+/// Remove all guards (the handler stays installed and harmless).
+pub fn disarm() {
+    ARMED.store(false, Release);
+    for i in 0..PAGE_COUNT.load(Acquire) {
+        unguard(i);
+    }
+}
+
+pub fn is_armed() -> bool {
+    ARMED.load(Acquire)
+}
+
+pub fn total_hits() -> u64 {
+    EV_HITS.load(Relaxed)
+}
+
+/// Run `f` with guards removed (for our own reads and writes of watched memory).
+pub fn with_disarmed<R>(f: impl FnOnce() -> R) -> R {
+    let was = is_armed();
+    if was {
+        disarm();
+    }
+    let r = f();
+    if was {
+        rearm();
+    }
+    r
+}
+
+/// Drain events since `cursor`: (data address, instruction address). Returns new cursor and lost count.
+pub fn drain(cursor: &mut u64, out: &mut Vec<(usize, usize)>) -> u64 {
+    let head = EV_WRITE.load(Acquire);
+    let mut lost = 0;
+    if head.saturating_sub(*cursor) > RING as u64 {
+        lost = head - *cursor - RING as u64;
+        *cursor = head - RING as u64;
+    }
+    while *cursor < head {
+        let i = (*cursor as usize) % RING;
+        if EV_SEQ[i].load(Acquire) == *cursor + 1 {
+            out.push((EV_ADDR[i].load(Relaxed), EV_RIP[i].load(Relaxed)));
+        } else {
+            lost += 1;
+        }
+        *cursor += 1;
+    }
+    lost
+}
+
+/// Captures that became complete since the last call (each returned once).
+pub fn take_captures(seen: &mut [bool; CAPTURES]) -> Vec<&'static Capture> {
+    let mut v = Vec::new();
+    for i in 0..CAPTURES {
+        if !seen[i] && CAP_STATE[i].load(Acquire) == 2 {
+            seen[i] = true;
+            // SAFETY: state 2 means the slot is fully written and never written again.
+            v.push(unsafe { &*ptr::addr_of!(CAP_DATA[i]) });
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{
+        VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
+    };
+
+    #[test]
+    fn observes_reads_rearms_and_ignores_own_thread() {
+        // SAFETY: fresh private allocation used only by this test.
+        let base = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                3 * PAGE,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        } as usize;
+        assert_ne!(base, 0);
+        // SAFETY: inside the allocation.
+        unsafe { ptr::write_bytes(base as *mut u8, 7, 3 * PAGE) };
+        // Watch bytes [base+0x800, base+0x1800): two pages.
+        let me = unsafe { GetCurrentThreadId() };
+        let n = arm((0, 0), &[(base + 0x800, base + 0x1800)], me).unwrap();
+        assert_eq!(n, 2);
+        // A different thread reads four times (two of them across the page boundary).
+        let h = std::thread::spawn(move || {
+            let mut s = 0u64;
+            for a in [base + 0x900, base + 0x900, base + 0x1100, base + 0xFFC] {
+                // SAFETY: inside the allocation; the guard is handled by our VEH.
+                s += unsafe { ptr::read_volatile(a as *const u32) } as u64;
+            }
+            // Outside the watched range but on a guarded page: no event, still works.
+            s += unsafe { ptr::read_volatile((base + 0x10) as *const u8) } as u64;
+            // Unwatched, unguarded page.
+            s += unsafe { ptr::read_volatile((base + 0x2100) as *const u8) } as u64;
+            s
+        });
+        let s = h.join().unwrap();
+        assert_eq!(s, 4 * 0x0707_0707 + 7 + 7);
+        // Our own thread: no events recorded.
+        let _ = unsafe { ptr::read_volatile((base + 0x900) as *const u8) };
+        let mut cursor = 0;
+        let mut out = Vec::new();
+        assert_eq!(drain(&mut cursor, &mut out), 0);
+        let addrs: Vec<usize> = out.iter().map(|e| e.0).collect();
+        assert_eq!(
+            addrs,
+            vec![base + 0x900, base + 0x900, base + 0x1100, base + 0xFFC]
+        );
+        // Pages are guarded again after the reads.
+        let m = super::super::mem::query(base + 0x1000).unwrap();
+        assert_ne!(m.Protect & PAGE_GUARD, 0);
+        // Our own writes go through with the guard lifted, then it is restored.
+        assert!(
+            !super::super::mem::write::<u32>(base + 0x900, 1),
+            "guarded page must refuse plain writes"
+        );
+        assert!(with_disarmed(|| super::super::mem::write::<u32>(
+            base + 0x900,
+            0xABCD
+        )));
+        assert_ne!(
+            super::super::mem::query(base + 0x800).unwrap().Protect & PAGE_GUARD,
+            0
+        );
+        disarm();
+        assert_eq!(super::super::mem::read::<u32>(base + 0x900), Some(0xABCD));
+        assert_eq!(
+            super::super::mem::query(base + 0x800).unwrap().Protect & PAGE_GUARD,
+            0
+        );
+        // Unreadable memory is reported, not faulted on.
+        assert_eq!(super::super::mem::read::<u64>(0x10), None);
+        assert!(!super::super::mem::write::<u32>(0x10, 1));
+    }
+}
