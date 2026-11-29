@@ -156,6 +156,11 @@ fn describe_capture(c: &guard::Capture, base: usize, end: usize, t: &game::Table
     )
 }
 
+/// Research aids (code dumps, game-object diffs, the guard-page read observer). Off in
+/// normal builds: the drawn map is read from the game's own field, and the observer
+/// slows match start because the game reads the watched tables thousands of times.
+const DIAGNOSTICS: bool = false;
+
 const DUMP_DIR: &str = "code_dumps";
 /// Observer source id for "the draw picked a row with a single listed map".
 const DRAW_SOURCE: u8 = 200;
@@ -616,7 +621,9 @@ fn run() {
     // Arm only once the Roundtable is reached: at the title screen the game reads every
     // pattern once to build a cache, which would trip the rate limit.
     let mut observer_ready = false;
-    dump_fixed(base, end, &dir.join(DUMP_DIR));
+    if DIAGNOSTICS {
+        dump_fixed(base, end, &dir.join(DUMP_DIR));
+    }
 
     let mut adapter = game::Adapter {
         base,
@@ -669,7 +676,7 @@ fn run() {
         // The draw reads +0x8..+0xc of the row it picked. If the map cache lists a
         // single map for that row (always true while an override is pinned), that is
         // the expedition's map.
-        if !picked.is_empty() {
+        if !picked.is_empty() && DIAGNOSTICS {
             watch.dump(base, "map draw");
         }
         for row in picked.drain(..) {
@@ -752,7 +759,9 @@ fn run() {
         }
         for c in guard::take_captures(&mut seen) {
             log(&describe_capture(c, base, end, &adapter.tables));
-            dump_code(c, base, end, &dump_dir, &mut dumped);
+            if DIAGNOSTICS {
+                dump_code(c, base, end, &dump_dir, &mut dumped);
+            }
             forcer.learn(c, base);
         }
         let t = now_ms();
@@ -766,11 +775,15 @@ fn run() {
             window_base = guard::total_hits();
         }
         let phase = crate::controller::Game::phase(&mut adapter);
-        watch.tick(base, phase);
+        if DIAGNOSTICS {
+            watch.tick(base, phase);
+        }
         if last_phase != Some(phase) {
             log(&format!("phase: {phase:?}"));
-            watch.dump(base, &format!("entering {phase:?}"));
-            if phase == crate::session::Phase::Roundtable {
+            if DIAGNOSTICS {
+                watch.dump(base, &format!("entering {phase:?}"));
+            }
+            if phase == crate::session::Phase::Roundtable && DIAGNOSTICS {
                 if !observer_ready {
                     observer_ready = true;
                     ctl.report_coverage(&mut adapter);
