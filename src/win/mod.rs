@@ -174,6 +174,35 @@ fn dump_code(c: &guard::Capture, base: usize, end: usize, dir: &Path, done: &mut
     }
 }
 
+/// Code regions around the map draw seen in live logs (exe 1.3.3.0), saved at startup.
+const FIXED_DUMPS: [(usize, usize); 9] = [
+    (0x690000, 0x6d0000), // pattern cache build and the map draw
+    (0xe7c000, 0xe84000), // MapPatternSet accessors and totals
+    (0xe9c000, 0xea0000), // param lookup
+    (0xf54000, 0xf58000), // random number helper
+    (0xf8a000, 0xf8e000), // caller seen on the draw stack
+    (0x1828000, 0x182a000),
+    (0xc50000, 0xc58000),
+    (0x244a000, 0x2450000),
+    (0x24a8000, 0x24ae000),
+];
+
+fn dump_fixed(base: usize, end: usize, dir: &Path) {
+    let _ = fs::create_dir_all(dir);
+    let mut n = 0;
+    for &(s, e) in &FIXED_DUMPS {
+        if base + e > end {
+            continue;
+        }
+        if let Some(bytes) = mem::read_vec(base + s, e - s) {
+            if fs::write(dir.join(format!("fixed_{s:08x}.bin")), &bytes).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    log(&format!("saved {n} code regions to {DUMP_DIR}"));
+}
+
 fn run() {
     let Some(dir) = dll_dir() else { return };
     if let Ok(mut g) = LOG.lock() {
@@ -254,12 +283,10 @@ fn run() {
         .map(|pt| (pt.table.data, pt.table.data_end()))
         .collect();
     ranges.push((tables.sets.data, tables.sets.data_end()));
-    match guard::arm((base, end), &ranges, me) {
-        Ok(n) => log(&format!("map observer armed on {n} pages")),
-        Err(e) => log(&format!(
-            "map observer NOT armed ({e}); maps cannot be recorded or verified"
-        )),
-    }
+    // Arm only once the Roundtable is reached: at the title screen the game reads every
+    // pattern once to build a cache, which would trip the rate limit.
+    let mut observer_ready = false;
+    dump_fixed(base, end, &dir.join(DUMP_DIR));
 
     let mut adapter = game::Adapter {
         base,
@@ -371,6 +398,22 @@ fn run() {
         let phase = crate::controller::Game::phase(&mut adapter);
         if last_phase != Some(phase) {
             log(&format!("phase: {phase:?}"));
+            if phase == crate::session::Phase::Roundtable {
+                if !observer_ready {
+                    observer_ready = true;
+                    match guard::arm((base, end), &ranges, me) {
+                        Ok(n) => log(&format!("map observer armed on {n} pages")),
+                        Err(e) => log(&format!(
+                            "map observer NOT armed ({e}); maps cannot be recorded or verified"
+                        )),
+                    }
+                } else if !guard::is_armed() {
+                    guard::rearm();
+                    log("map observer re-armed");
+                }
+                window_start = now_ms();
+                window_base = guard::total_hits();
+            }
             last_phase = Some(phase);
         }
         ctl.tick(&mut adapter, t);
