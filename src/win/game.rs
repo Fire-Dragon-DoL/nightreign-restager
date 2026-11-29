@@ -40,6 +40,9 @@ const MAX_NODES: usize = 4096;
 const TEAM_TYPE: usize = 0x74;
 
 pub const MAP_PATTERN_SET_ROW: usize = 440;
+/// The drawn expedition's pattern id in the map owner (+0xB48 is set by the draw,
+/// +0xB4C when the expedition starts loading; both reset to -1 at the title screen).
+const DRAWN_PATTERN: [usize; 2] = [0xB4C, 0xB48];
 pub const PLAY_AREA_ROW: usize = 40;
 const SET_WEIGHT: usize = 0x0;
 const SET_COUNT: usize = 0x4;
@@ -458,6 +461,17 @@ impl Game for Adapter {
         mem::is_ptr(handle)
             && mem::write::<i32>(handle + NODE_PATTERN, pattern)
             && mem::read::<i32>(handle + NODE_PATTERN) == Some(pattern)
+    }
+}
+
+impl Adapter {
+    /// The pattern id the game itself drew for the current expedition, if any.
+    pub fn drawn_pattern(&self) -> Option<i32> {
+        let owner = mem::read::<usize>(self.base + RVA_MAP_OWNER).filter(|p| mem::is_ptr(*p))?;
+        DRAWN_PATTERN
+            .iter()
+            .filter_map(|&o| mem::read::<i32>(owner + o))
+            .find(|&v| v >= 0)
     }
 }
 

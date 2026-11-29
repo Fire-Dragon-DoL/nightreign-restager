@@ -159,6 +159,8 @@ fn describe_capture(c: &guard::Capture, base: usize, end: usize, t: &game::Table
 const DUMP_DIR: &str = "code_dumps";
 /// Observer source id for "the draw picked a row with a single listed map".
 const DRAW_SOURCE: u8 = 200;
+/// Observer source id for "the game's own record of the drawn pattern".
+const DRAWN_SOURCE: u8 = 201;
 const DUMP_SPAN: usize = 0x8000;
 const MAX_DUMPS: usize = 160;
 
@@ -637,6 +639,7 @@ fn run() {
     let mut picked: Vec<i32> = Vec::new();
     let mut watch = ObjectWatch::new();
     let mut forcer = NightlordForcer::default();
+    let mut last_drawn: Option<i32> = None;
     let dump_dir = ctl_dir.join(DUMP_DIR);
     let mut dumped: Vec<usize> = Vec::new();
     loop {
@@ -785,6 +788,18 @@ fn run() {
                 window_base = guard::total_hits();
             }
             last_phase = Some(phase);
+        }
+        // The game keeps the drawn pattern id; this identifies ordinary (unforced)
+        // expeditions too, where a drawn row lists several maps.
+        let drawn = adapter.drawn_pattern();
+        if drawn != last_drawn {
+            if let Some(p) = drawn {
+                if (0..=319).contains(&p) || (1000..=1199).contains(&p) {
+                    adapter.pending_reads.push((DRAWN_SOURCE, p));
+                    log(&format!("game recorded the drawn map: {}", website_id(p)));
+                }
+            }
+            last_drawn = drawn;
         }
         ctl.tick(&mut adapter, t);
         let want = game_nightlord(&mut adapter, ctl.requested_set());
