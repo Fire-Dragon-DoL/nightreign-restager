@@ -5,7 +5,7 @@
 //! are recognised by their content, not by index. See docs/RESEARCH.md.
 
 use super::{guard, mem};
-use crate::controller::Game;
+use crate::controller::{CacheEntry, Game};
 use crate::patterns::{Field, SetRow};
 use crate::session::Phase;
 use std::mem::{size_of, MaybeUninit};
@@ -25,6 +25,18 @@ const PARAM_SLOTS: usize = 400;
 /// `[exe + RVA_WORLD_CHR_MAN]` = WorldChrMan (nightclash MEMORY_MAP §1).
 const RVA_WORLD_CHR_MAN: usize = 0x3C0_F0A8;
 const PLAYER_LIST: usize = 0x9A40;
+/// `[exe + RVA_MAP_OWNER]` owns the set -> pattern cache tree at `+0xC28` (seen in the
+/// map draw at exe+0x6b2aa0: `mov rax,[exe+0x3c13258]; mov rcx,[rax+0xc28]`).
+const RVA_MAP_OWNER: usize = 0x3C1_3258;
+const MAP_CACHE: usize = 0xC28;
+/// MSVC std::map node: left +0, parent +8, right +0x10, isnil +0x19, then the value:
+/// set id +0x1c, pattern id +0x20, Nightlord index +0x24.
+const NODE_LEFT: usize = 0x0;
+const NODE_RIGHT: usize = 0x10;
+const NODE_ISNIL: usize = 0x19;
+const NODE_SET: usize = 0x1C;
+const NODE_PATTERN: usize = 0x20;
+const MAX_NODES: usize = 4096;
 const TEAM_TYPE: usize = 0x74;
 
 pub const MAP_PATTERN_SET_ROW: usize = 440;
@@ -402,6 +414,50 @@ impl Game for Adapter {
 
     fn drain_pattern_reads(&mut self) -> Vec<(u8, i32)> {
         std::mem::take(&mut self.pending_reads)
+    }
+
+    fn pattern_cache(&mut self) -> Option<Vec<CacheEntry>> {
+        let owner = mem::read::<usize>(self.base + RVA_MAP_OWNER).filter(|p| mem::is_ptr(*p))?;
+        let head = mem::read::<usize>(owner + MAP_CACHE).filter(|p| mem::is_ptr(*p))?;
+        if mem::read::<u8>(head + NODE_ISNIL)? != 1 {
+            return None;
+        }
+        let root = mem::read::<usize>(head + 0x8).filter(|p| mem::is_ptr(*p))?;
+        // In-order walk with an explicit stack; any bad pointer aborts.
+        let mut out = Vec::new();
+        let mut stack = Vec::new();
+        let mut cur = root;
+        let mut steps = 0;
+        loop {
+            while cur != head && mem::read::<u8>(cur + NODE_ISNIL)? == 0 {
+                stack.push(cur);
+                cur = mem::read::<usize>(cur + NODE_LEFT).filter(|p| mem::is_ptr(*p))?;
+                steps += 1;
+                if stack.len() > 64 || steps > MAX_NODES * 4 {
+                    return None;
+                }
+            }
+            let Some(n) = stack.pop() else { break };
+            let set = mem::read::<i32>(n + NODE_SET)?;
+            let pattern = mem::read::<i32>(n + NODE_PATTERN)?;
+            out.push(CacheEntry {
+                handle: n,
+                set,
+                pattern,
+            });
+            if out.len() > MAX_NODES {
+                return None;
+            }
+            cur = mem::read::<usize>(n + NODE_RIGHT).filter(|p| mem::is_ptr(*p))?;
+        }
+        // Keys are the set ids, so an in-order walk must be sorted by set.
+        (!out.is_empty() && out.windows(2).all(|w| w[0].set <= w[1].set)).then_some(out)
+    }
+
+    fn write_cache_pattern(&mut self, handle: usize, pattern: i32) -> bool {
+        mem::is_ptr(handle)
+            && mem::write::<i32>(handle + NODE_PATTERN, pattern)
+            && mem::read::<i32>(handle + NODE_PATTERN) == Some(pattern)
     }
 }
 

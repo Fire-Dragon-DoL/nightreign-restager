@@ -7,10 +7,10 @@
 //!
 //! `patternId = floor(setId / 1000) * 1000 + sum(patternCount of lower rows in the group) + i`
 //!
-//! The plan biases the draw toward the requested row and, where it can, shrinks that
-//! row to one pattern that starts at the requested id (by growing an earlier row that
-//! is never drawn). Whether the game honours this at run time is checked by
-//! observation, not assumed: see `session.rs`.
+//! The plan biases the weighted row draw toward the requested row. Live tests showed
+//! the draw (exe+0x6b2aa0 on 1.3.3.0) reads the weights at departure, then picks a
+//! pattern from a set -> pattern cache built at boot; pinning the exact pattern is
+//! done on that cache (`controller.rs`), not here.
 
 /// Weight given to the requested row. Fits `chaosMatchWeight` (s16).
 pub const FORCED_WEIGHT: i32 = 30_000;
@@ -92,7 +92,7 @@ pub struct Plan {
     pub set_id: i32,
     pub index_in_set: i32,
     pub set_size: i32,
-    /// True when the plan pins the exact pattern, false when only the row is biased.
+    /// Always false: the plan only biases the row; see `controller.rs` for pinning.
     pub pinned: bool,
     pub writes: Vec<Write>,
 }
@@ -194,60 +194,9 @@ pub fn plan(rows: &[SetRow], pattern_id: i32, expected_set: i32) -> Result<Plan,
         }
     }
 
-    // Pin the index: the requested row holds one pattern starting at `pattern_id`.
-    // The k patterns in front of it are absorbed by the previous row of the same
-    // group, which is made undrawable.
-    let mut pinned = target.count == 1;
-    if target.count > 1 {
-        let prev = s
-            .checked_sub(1)
-            .filter(|&p| rows[p].group() == target.group());
-        let mut candidate = writes.clone();
-        let mut ok = false;
-        if k == 0 {
-            candidate.push(Write {
-                row: s,
-                field: Field::Count,
-                value: 1,
-            });
-            // A trailing remainder simply disappears from the group; ids after it shift
-            // down, which only affects rows that are (nearly) never drawn.
-            ok = true;
-        } else if let Some(p) = prev {
-            candidate.retain(|w| w.row != p || w.field == Field::Count);
-            candidate.push(Write {
-                row: p,
-                field: Field::Weight,
-                value: 0,
-            });
-            candidate.push(Write {
-                row: p,
-                field: Field::Chaos,
-                value: 0,
-            });
-            candidate.push(Write {
-                row: p,
-                field: Field::Count,
-                value: rows[p].count + k,
-            });
-            candidate.push(Write {
-                row: s,
-                field: Field::Count,
-                value: 1,
-            });
-            ok = true;
-        }
-        if ok {
-            let after = applied(rows, &candidate);
-            if pools_stay_drawable(rows, &after)
-                && locate(&after, pattern_id).map(|(i, _)| i) == Some(s)
-            {
-                writes = candidate;
-                pinned = true;
-            }
-        }
-    }
-    // Drop no-op writes the pinning step may have introduced.
+    // The exact pattern inside the row is pinned separately (the game's set -> pattern
+    // cache, see controller.rs); patternCount is only used for totals and is left alone.
+    let pinned = false;
     writes.retain(|w| get(&rows[w.row], w.field) != w.value);
     let after = applied(rows, &writes);
     debug_assert!(pools_stay_drawable(rows, &after));
@@ -301,14 +250,18 @@ pub(crate) mod tests {
     fn every_catalogue_pattern_plans_and_lands_on_target() {
         let rows = reference_rows();
         let c = Catalogue::embedded().unwrap();
-        let mut unpinned = Vec::new();
         for e in c.entries() {
             let pid = e.pattern_id();
             let p = plan(&rows, pid, e.set).unwrap();
+            assert!(p.writes.iter().all(|w| w.field != Field::Count), "{pid}");
             let after = applied(&rows, &p.writes);
             assert!(pools_stay_drawable(&rows, &after), "{pid}");
-            let (s, k) = locate(&after, pid).unwrap();
-            assert_eq!(after[s].id, e.set, "{pid}");
+            assert_eq!(
+                ranges(&after),
+                ranges(&rows),
+                "{pid}: numbering must not change"
+            );
+            let s = after.iter().position(|r| r.id == e.set).unwrap();
             // The requested row dominates both draws of its Nightlord.
             for f in [Field::Weight, Field::Chaos] {
                 let pool: i32 = after
@@ -318,16 +271,7 @@ pub(crate) mod tests {
                     .sum();
                 assert!(get(&after[s], f) * 100 >= pool * 99, "{pid} {f:?}");
             }
-            if p.pinned {
-                assert_eq!((after[s].count, k), (1, 0), "{pid}");
-            } else {
-                unpinned.push(pid);
-            }
         }
-        unpinned.sort();
-        // Only patterns 1.. of the first row of each thousand-group cannot be pinned.
-        let expected: Vec<i32> = (1..20).chain(1001..1005).collect();
-        assert_eq!(unpinned, expected);
     }
 
     #[test]
@@ -352,15 +296,14 @@ pub(crate) mod tests {
         let rows = reference_rows();
         // 143 = set 31 (Maris, Mountaintop), which starts at 140.
         let p = plan(&rows, 143, 31).unwrap();
-        assert!(p.pinned);
         assert_eq!((p.set_id, p.index_in_set, p.set_size), (31, 3, 5));
         let after = applied(&rows, &p.writes);
-        let r = ranges(&after);
-        let s = r.iter().find(|x| x.set_id == 31).unwrap();
-        assert_eq!((s.start, s.count), (143, 1));
-        let prev = r.iter().find(|x| x.set_id == 30).unwrap();
-        assert_eq!(prev.count, 23);
+        let row31 = after.iter().find(|x| x.id == 31).unwrap();
+        assert_eq!(
+            (row31.weight, row31.chaos as i32),
+            (FORCED_WEIGHT, FORCED_WEIGHT)
+        );
         let row30 = after.iter().find(|x| x.id == 30).unwrap();
-        assert_eq!((row30.weight, row30.chaos), (0, 0));
+        assert_eq!((row30.weight, row30.chaos), (1, 1));
     }
 }

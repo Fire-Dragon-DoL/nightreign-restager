@@ -138,6 +138,8 @@ fn describe_capture(c: &guard::Capture, base: usize, end: usize, t: &game::Table
 }
 
 const DUMP_DIR: &str = "code_dumps";
+/// Observer source id for "the draw picked a row with a single listed map".
+const DRAW_SOURCE: u8 = 200;
 const DUMP_SPAN: usize = 0x8000;
 const MAX_DUMPS: usize = 64;
 
@@ -306,6 +308,7 @@ fn run() {
     let mut pa: BTreeMap<(usize, i32), u32> = BTreeMap::new();
     let mut sets: BTreeMap<(usize, i32), u32> = BTreeMap::new();
     let mut last_reads_log = 0u64;
+    let mut picked: Vec<i32> = Vec::new();
     let dump_dir = ctl_dir.join(DUMP_DIR);
     let mut dumped: Vec<usize> = Vec::new();
     loop {
@@ -325,7 +328,39 @@ fn run() {
                 adapter.pending_reads.push((src as u8, pid));
                 *pa.entry((src, pid)).or_default() += 1;
             } else if let Some((r, off)) = adapter.tables.sets.row_of(addr) {
-                *sets.entry((off, adapter.tables.sets.ids[r])).or_default() += 1;
+                let row = adapter.tables.sets.ids[r];
+                *sets.entry((off, row)).or_default() += 1;
+                if off == 0x8 {
+                    picked.push(row);
+                }
+            }
+        }
+        // The draw reads +0x8..+0xc of the row it picked. If the map cache lists a
+        // single map for that row (always true while an override is pinned), that is
+        // the expedition's map.
+        for row in picked.drain(..) {
+            let maps: std::collections::BTreeSet<i32> =
+                crate::controller::Game::pattern_cache(&mut adapter)
+                    .map(|c| {
+                        c.iter()
+                            .filter(|e| e.set == row)
+                            .map(|e| e.pattern)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            if maps.len() == 1 {
+                let p = *maps.iter().next().unwrap_or(&-1);
+                adapter.pending_reads.push((DRAW_SOURCE, p));
+                log(&format!(
+                    "draw picked row {row}, whose only listed map is {}",
+                    website_id(p)
+                ));
+            } else {
+                let list: Vec<String> = maps.iter().map(|p| website_id(*p)).collect();
+                log(&format!(
+                    "draw picked row {row}; the map is one of [{}]",
+                    list.join(" ")
+                ));
             }
         }
         if (!pa.is_empty() || !sets.is_empty()) && now_ms() - last_reads_log >= 5_000 {
@@ -401,6 +436,7 @@ fn run() {
             if phase == crate::session::Phase::Roundtable {
                 if !observer_ready {
                     observer_ready = true;
+                    ctl.report_coverage(&mut adapter);
                     match guard::arm((base, end), &ranges, me) {
                         Ok(n) => log(&format!("map observer armed on {n} pages")),
                         Err(e) => log(&format!(

@@ -21,7 +21,7 @@ const THREADS: usize = 256;
 pub const CAPTURES: usize = 64;
 pub const CODE_BEFORE: usize = 96;
 pub const CODE_AFTER: usize = 160;
-pub const STACK_WORDS: usize = 32;
+pub const STACK_WORDS: usize = 160;
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;

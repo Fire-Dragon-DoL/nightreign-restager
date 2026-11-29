@@ -7,7 +7,7 @@ A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
 IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-finder.com/), for example `000`, `042` or `1105`.
 
-> **Status: 0.2.0, experimental.** The first live test (0.1.0) confirmed that the map draw reads these values at departure, and that the Deep of Night picks the Nightlord before the map. Recording through `LotResultPlayAreaParam` did not work; 0.2.0 also watches `LotResultMapPatternFlag` and `LotResultSmallBaseAndSpot`. Each step has a unit test, but nobody has run the mod in a real session yet. The log tells you whether the requested map was the one you got. See [What is known and what is not](#what-is-known-and-what-is-not).
+> **Status: 0.4.0, experimental.** Live tests on exe 1.3.3.0 established how the draw works (`exe+0x6b2aa0`): it picks a `MapPatternSet` row by weight from the Nightlord's rows, then one map from a set → map cache built at boot (`[[exe+0x3c13258]+0xc28]`). 0.4.0 forces the row by weight and pins the map by redirecting that row's cache entries to the requested map. In the Deep of Night the Nightlord is chosen before the draw and is not forced yet.
 
 ## Install
 
@@ -54,7 +54,7 @@ Nightreign draws a map in two steps. First it picks a `MapPatternSet` row (one r
 When a valid request is present and you are in the Roundtable Hold, the mod edits the loaded `MapPatternSet` table in memory:
 
 * the requested row gets weight 30000 and every other drawable row gets weight 1, so the requested row is drawn about 99.9% of the time;
-* the requested row is reduced to the single requested pattern. The pattern IDs in front of it are absorbed by the previous row, whose weight is set to 0.
+* every entry of the game's set → map cache that belongs to the requested row is pointed at the requested map, so whichever entry the game picks, it gets that map. Only the map value changes, never the cache's keys.
 
 It restores the original values as soon as the request is removed or changed, but only between expeditions. It never patches code, never writes `regulation.bin`, and does not touch nighter's depth.
 
@@ -70,7 +70,7 @@ Safety rules:
 
 ## Known limitations
 
-* **Patterns 001–019 (Gladius, normal map) and 1001–1004 (Gladius, DLC normal map)** belong to the first row of their numbering group, so there is no earlier row to absorb the offset. For these the mod forces the right Nightlord and terrain row, but the game still picks 1 of 20 (or 1 of 5) maps within it. The log says so when you request one.
+* Recording only writes `last_seed.json` when the map is certain: always for a matched request, and for random runs only when the drawn row lists a single map. Otherwise the file is removed and the log names the candidate maps.
 * **Deep of Night picks the Nightlord before the map** (confirmed in the first live test: only that Nightlord's rows were read). The request matches only if the game picks the ID's Nightlord. In regular expeditions you choose the Nightlord yourself.
 * Things the website does not encode stay random as usual: the first circle, scarabs, Cataclysm camps, merchants, loot and event timing.
 * Only exe 1.3.3.0 is supported. Game updates need new verification.

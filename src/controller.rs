@@ -14,9 +14,20 @@ pub trait Game {
     /// Current values of the loaded MapPatternSet rows, sorted by id.
     fn read_sets(&mut self) -> Option<Vec<SetRow>>;
     fn write_set(&mut self, row: usize, field: Field, value: i32) -> bool;
-    /// Pattern ids whose per-pattern rows the game read since the last call.
     /// (source table, pattern id) pairs read since the last call.
     fn drain_pattern_reads(&mut self) -> Vec<(u8, i32)>;
+    /// The game's set -> pattern cache (one entry per pattern, built at boot), or None.
+    fn pattern_cache(&mut self) -> Option<Vec<CacheEntry>>;
+    fn write_cache_pattern(&mut self, handle: usize, pattern: i32) -> bool;
+}
+
+/// One entry of the game's set -> pattern cache. The draw picks a row (set) by
+/// weight, then one of the patterns listed for that set here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheEntry {
+    pub handle: usize,
+    pub set: i32,
+    pub pattern: i32,
 }
 
 pub const INPUT_POLL_MS: u64 = 1_000;
@@ -26,6 +37,8 @@ struct Applied {
     plan: Plan,
     /// Rows as they were just before the plan was written.
     baseline: Vec<SetRow>,
+    /// Cache entries rewritten to the requested pattern: (handle, original pattern).
+    pins: Vec<(usize, i32)>,
 }
 
 pub struct Controller {
@@ -97,11 +110,34 @@ impl Controller {
             if bad.is_empty() { String::new() } else { format!("; mismatches: {}", bad.join(" ")) }
         );
         self.log(&msg);
+        match game.pattern_cache() {
+            None => self.log("map cache: not found yet (exact maps cannot be pinned until it is)"),
+            Some(c) => {
+                let bad = c
+                    .iter()
+                    .filter(|e| {
+                        !self
+                            .catalogue
+                            .by_pattern(e.pattern)
+                            .is_some_and(|x| x.set == e.set)
+                    })
+                    .count();
+                self.log(&format!(
+                    "map cache: {} entries, {bad} disagree with the catalogue",
+                    c.len()
+                ));
+            }
+        }
     }
 
     fn restore(&mut self, game: &mut dyn Game) {
         let Some(a) = self.applied.take() else { return };
         let mut failed = 0;
+        for &(h, old) in a.pins.iter().rev() {
+            if !game.write_cache_pattern(h, old) {
+                failed += 1;
+            }
+        }
         for w in a.plan.writes.iter().rev() {
             let v = field_value(&a.baseline[w.row], w.field);
             if !game.write_set(w.row, w.field, v) {
@@ -162,19 +198,24 @@ impl Controller {
             ));
             return;
         }
-        let how = if plan.pinned {
-            "exact pattern pinned".to_owned()
-        } else {
-            format!(
-                "row biased only: the game picks 1 of {} patterns in that row (first row of its group cannot be pinned)",
-                plan.set_size
-            )
+        let (pins, how) = match self.pin(game, entry.set, entry.pattern_id(), &[]) {
+            Ok(p) => {
+                let n = p.len();
+                (p, format!("exact map pinned in the game's map cache ({n} other maps of the row redirected)"))
+            }
+            Err(e) => (
+                Vec::new(),
+                format!(
+                    "exact map NOT pinned ({e}); the game picks 1 of {} maps in that row",
+                    plan.set_size
+                ),
+            ),
         };
         self.log(&format!(
-            "override applied: {} (MapPatternSet row {}, position {} of {}); {how}; {} field(s) changed",
+            "override applied: {} (MapPatternSet row {}, map {} of {}); {how}; {} weight field(s) changed",
             entry.describe(),
             plan.set_id,
-            plan.index_in_set,
+            plan.index_in_set + 1,
             plan.set_size,
             plan.writes.len()
         ));
@@ -182,11 +223,90 @@ impl Controller {
             id: id.to_owned(),
             plan,
             baseline: rows,
+            pins,
         });
+    }
+
+    /// Point every cache entry of `set` at `pattern`. Entries in `ours` were already
+    /// redirected by us. Returns the new (handle, original) pairs, or undoes and says why.
+    fn pin(
+        &mut self,
+        game: &mut dyn Game,
+        set: i32,
+        pattern: i32,
+        ours: &[(usize, i32)],
+    ) -> Result<Vec<(usize, i32)>, String> {
+        let cache = game.pattern_cache().ok_or("map cache not found")?;
+        for e in &cache {
+            let ok = self
+                .catalogue
+                .by_pattern(e.pattern)
+                .is_some_and(|c| c.set == e.set);
+            if !ok && !ours.iter().any(|o| o.0 == e.handle) {
+                return Err(format!(
+                    "map cache entry (row {}, map {}) disagrees with the catalogue",
+                    e.set, e.pattern
+                ));
+            }
+        }
+        let targets: Vec<CacheEntry> = cache.iter().filter(|e| e.set == set).copied().collect();
+        if !targets.iter().any(|e| e.pattern == pattern) {
+            return Err(format!(
+                "map {pattern} is not listed for row {set} in the map cache"
+            ));
+        }
+        let mut pins = Vec::new();
+        for e in targets.iter().filter(|e| e.pattern != pattern) {
+            if game.write_cache_pattern(e.handle, pattern) {
+                pins.push((e.handle, e.pattern));
+            } else {
+                for &(h, old) in pins.iter().rev() {
+                    let _ = game.write_cache_pattern(h, old);
+                }
+                return Err("writing the map cache failed".into());
+            }
+        }
+        Ok(pins)
+    }
+
+    /// If the game rebuilt or changed the cache, redirect its entries again.
+    fn verify_pins(&mut self, game: &mut dyn Game) {
+        let Some(a) = &self.applied else { return };
+        let (set, pattern, id, ours) = (
+            a.plan.set_id,
+            a.plan.pattern_id,
+            a.id.clone(),
+            a.pins.clone(),
+        );
+        let Some(cache) = game.pattern_cache() else {
+            return;
+        };
+        if cache
+            .iter()
+            .filter(|e| e.set == set)
+            .all(|e| e.pattern == pattern)
+        {
+            return;
+        }
+        match self.pin(game, set, pattern, &ours) {
+            Ok(new) => {
+                self.log(&format!(
+                    "{id}: exact map (re)pinned in the map cache; {} entries redirected",
+                    new.len()
+                ));
+                if let Some(a) = &mut self.applied {
+                    a.pins.extend(new);
+                }
+            }
+            Err(e) => self.log(&format!(
+                "{id}: map cache changed and could not be pinned again ({e})"
+            )),
+        }
     }
 
     /// Re-check that our values are still in place (another mod could overwrite them).
     fn verify_applied(&mut self, game: &mut dyn Game) {
+        self.verify_pins(game);
         let Some(a) = &self.applied else { return };
         let Some(rows) = game.read_sets() else { return };
         let expected = patterns::applied(&a.baseline, &a.plan.writes);
@@ -202,6 +322,7 @@ impl Controller {
             let id = a.id.clone();
             let mut baseline = a.baseline.clone();
             let plan = a.plan.clone();
+            let pins = a.pins.clone();
             self.log(&format!(
                 "{id}: MapPatternSet changed under the override (another mod?); keeping its values and re-applying"
             ));
@@ -224,6 +345,7 @@ impl Controller {
                 id: id.clone(),
                 plan,
                 baseline,
+                pins,
             });
             self.restore(game);
             self.apply(game, &id);
@@ -361,6 +483,33 @@ mod tests {
         phase: Phase,
         reads: Vec<(u8, i32)>,
         fail_writes: bool,
+        cache: Option<Vec<CacheEntry>>,
+    }
+
+    fn reference_cache() -> Vec<CacheEntry> {
+        let c = Catalogue::embedded().unwrap();
+        let mut v: Vec<CacheEntry> = c
+            .entries()
+            .map(|e| CacheEntry {
+                handle: 0,
+                set: e.set,
+                pattern: e.pattern_id(),
+            })
+            .collect();
+        v.sort_by_key(|e| (e.set, e.pattern));
+        for (i, e) in v.iter_mut().enumerate() {
+            e.handle = i;
+        }
+        v
+    }
+
+    fn pinned(g: &Fake, set: i32, pattern: i32) -> bool {
+        g.cache
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|e| e.set == set)
+            .all(|e| e.pattern == pattern)
     }
     impl Game for Fake {
         fn phase(&mut self) -> Phase {
@@ -378,6 +527,21 @@ mod tests {
         }
         fn drain_pattern_reads(&mut self) -> Vec<(u8, i32)> {
             std::mem::take(&mut self.reads)
+        }
+        fn pattern_cache(&mut self) -> Option<Vec<CacheEntry>> {
+            self.cache.clone()
+        }
+        fn write_cache_pattern(&mut self, handle: usize, pattern: i32) -> bool {
+            if self.fail_writes {
+                return false;
+            }
+            match self.cache.as_mut().and_then(|c| c.get_mut(handle)) {
+                Some(e) => {
+                    e.pattern = pattern;
+                    true
+                }
+                None => false,
+            }
         }
     }
 
@@ -397,6 +561,7 @@ mod tests {
             phase: Phase::Roundtable,
             reads: vec![],
             fail_writes: false,
+            cache: Some(reference_cache()),
         };
         (c, g, d, logs)
     }
@@ -412,16 +577,11 @@ mod tests {
         set_input(&d, r#"{"seedFinderID":"143"}"#);
         c.tick(&mut g, 0);
         assert_ne!(g.rows, orig);
-        let r = patterns::ranges(&g.rows);
-        assert_eq!(
-            r.iter()
-                .find(|x| x.set_id == 31)
-                .map(|x| (x.start, x.count)),
-            Some((143, 1))
-        );
+        assert!(pinned(&g, 31, 143));
         std::fs::remove_file(d.join(files::INPUT_FILE)).unwrap();
         c.tick(&mut g, 2_000);
         assert_eq!(g.rows, orig);
+        assert_eq!(g.cache, Some(reference_cache()));
         // Invalid input after a valid one: still ordinary.
         set_input(&d, r#"{"seedFinderID":143}"#);
         c.tick(&mut g, 4_000);
@@ -524,13 +684,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|l| l.contains("changed under the override")));
-        let r = patterns::ranges(&g.rows);
-        assert_eq!(
-            r.iter()
-                .find(|x| x.set_id == 31)
-                .map(|x| (x.start, x.count)),
-            Some((143, 1))
-        );
+        assert!(pinned(&g, 31, 143));
         // Removing the request restores originals but keeps the external value.
         std::fs::remove_file(d.join(files::INPUT_FILE)).unwrap();
         c.tick(&mut g, 4_000);
@@ -544,5 +698,47 @@ mod tests {
         let (mut c, mut g, _, logs) = setup("coverage");
         c.report_coverage(&mut g);
         assert!(logs.lock().unwrap()[0].contains("520/520 catalogue IDs map"));
+    }
+
+    #[test]
+    fn missing_or_inconsistent_cache_still_forces_the_row() {
+        let (mut c, mut g, d, logs) = setup("nocache");
+        g.cache = None;
+        set_input(&d, r#"{"seedFinderID":"143"}"#);
+        c.tick(&mut g, 0);
+        assert_ne!(g.rows, reference_rows());
+        assert!(logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("exact map NOT pinned (map cache not found)")));
+
+        let (mut c, mut g, d, logs) = setup("badcache");
+        g.cache.as_mut().unwrap()[0].set = 999;
+        let before = g.cache.clone();
+        set_input(&d, r#"{"seedFinderID":"143"}"#);
+        c.tick(&mut g, 0);
+        assert_eq!(g.cache, before);
+        assert!(logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("disagrees with the catalogue")));
+    }
+
+    #[test]
+    fn rebuilt_cache_is_pinned_again() {
+        let (mut c, mut g, d, logs) = setup("rebuild");
+        set_input(&d, r#"{"seedFinderID":"143"}"#);
+        c.tick(&mut g, 0);
+        assert!(pinned(&g, 31, 143));
+        g.cache = Some(reference_cache());
+        c.tick(&mut g, 2_000);
+        assert!(pinned(&g, 31, 143));
+        assert!(logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("(re)pinned")));
     }
 }
