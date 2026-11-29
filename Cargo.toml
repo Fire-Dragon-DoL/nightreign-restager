@@ -1,6 +1,6 @@
 [package]
 name = "seed_to_map"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 description = "Seed to Map: pick an ELDEN RING NIGHTREIGN expedition map by its nightreign-seed-finder.com ID"
 license = "MIT"

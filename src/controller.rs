@@ -78,6 +78,11 @@ impl Controller {
         (self.log)(s)
     }
 
+    /// MapPatternSet row of the override currently applied.
+    pub fn requested_set(&self) -> Option<i32> {
+        self.applied.as_ref().map(|a| a.plan.set_id)
+    }
+
     /// Stop changing game memory for the rest of the session (recording continues).
     pub fn disable_mutation(&mut self, game: &mut dyn Game, why: &str) {
         self.restore(game);

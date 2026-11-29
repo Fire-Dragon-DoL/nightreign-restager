@@ -60,6 +60,8 @@ pub struct Capture {
     pub stack: [u64; STACK_WORDS],
     /// Return addresses found by unwinding (only for readers inside UNWIND_RANGE).
     pub frames: [u64; FRAMES],
+    /// Nonvolatile registers of each unwound frame: rbx rbp rsi rdi r12 r13 r14 r15.
+    pub frame_regs: [[u64; 8]; FRAMES],
 }
 
 pub const FRAMES: usize = 16;
@@ -77,6 +79,7 @@ static mut CAP_DATA: [Capture; CAPTURES] = [const {
         code: [0; CODE_BEFORE + CODE_AFTER],
         stack: [0; STACK_WORDS],
         frames: [0; FRAMES],
+        frame_regs: [[0; 8]; FRAMES],
     }
 }; CAPTURES];
 
@@ -188,7 +191,7 @@ unsafe fn capture(
                 std::slice::from_raw_parts_mut(slot.stack.as_mut_ptr() as *mut u8, STACK_WORDS * 8);
             let _ = super::mem::read_into(ctx.Rsp as usize, words);
             if rip >= base + UNWIND_RANGE.0 && rip < base + UNWIND_RANGE.1 {
-                unwind(ctx, base, end, &mut slot.frames);
+                unwind(ctx, base, end, &mut slot.frames, &mut slot.frame_regs);
             }
             CAP_STATE[i].store(2, Release);
             return;
@@ -198,16 +201,23 @@ unsafe fn capture(
 
 /// Walk the stack with the image's unwind data. Stops at the first frame outside
 /// the game image or with an implausible stack pointer.
-unsafe fn unwind(ctx: &CONTEXT, base: usize, end: usize, out: &mut [u64; FRAMES]) {
+unsafe fn unwind(
+    ctx: &CONTEXT,
+    base: usize,
+    end: usize,
+    out: &mut [u64; FRAMES],
+    regs: &mut [[u64; 8]; FRAMES],
+) {
     let mut c: CONTEXT = *ctx;
     let stack_lo = ctx.Rsp;
     let stack_hi = ctx.Rsp + 0x10_0000;
-    for slot in out.iter_mut() {
+    for (k, slot) in out.iter_mut().enumerate() {
         let pc = c.Rip;
         if (pc as usize) < base || (pc as usize) >= end || c.Rsp < stack_lo || c.Rsp > stack_hi {
             break;
         }
         *slot = pc;
+        regs[k] = [c.Rbx, c.Rbp, c.Rsi, c.Rdi, c.R12, c.R13, c.R14, c.R15];
         let mut img = 0u64;
         let f = RtlLookupFunctionEntry(pc, &mut img, std::ptr::null_mut());
         if f.is_null() {

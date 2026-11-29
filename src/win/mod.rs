@@ -294,6 +294,189 @@ impl ObjectWatch {
     }
 }
 
+/// The map draw's caller's caller (exe+0xb4bce6 calls exe+0x6aec40) reads five
+/// bytes from a settings object `[[r15]+0xa8]` through virtual getters; the one at
+/// vtable+0x1c8 becomes the draw's Nightlord argument.
+const RVA_DRAW_CALLER_RET: usize = 0xb4bceb;
+const RVA_DRAW_FIRST_READ: usize = 0x6b2ccf;
+const GETTERS: [usize; 5] = [0x188, 0x198, 0x1a8, 0x1b8, 0x1c8];
+const NIGHTLORD_GETTER: usize = 0x1c8;
+
+/// Follow up to three `jmp rel32` hops from `f`.
+fn follow(mut f: usize) -> usize {
+    for _ in 0..3 {
+        match mem::read_vec(f, 5) {
+            Some(b) if b[0] == 0xE9 => {
+                f = (f as i64 + 5 + i32::from_le_bytes([b[1], b[2], b[3], b[4]]) as i64) as usize
+            }
+            _ => break,
+        }
+    }
+    f
+}
+
+/// Recognise `movzx eax, byte [rcx+d]; ret` and `mov al, [rcx+d]; ret` style getters.
+fn byte_getter_offset(code: &[u8]) -> Option<usize> {
+    let d8 = |i: usize| code.get(i).map(|&b| b as usize);
+    let d32 = |i: usize| {
+        code.get(i..i + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
+    match code {
+        [0x0f, 0xb6 | 0xbe, 0x41, _, 0xc3, ..] => d8(3),
+        [0x0f, 0xb6 | 0xbe, 0x81, _, _, _, _, 0xc3, ..] => d32(3),
+        [0x8a, 0x41, _, 0xc3, ..] => d8(2),
+        [0x8a, 0x81, _, _, _, _, 0xc3, ..] => d32(2),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct NightlordForcer {
+    field: Option<usize>,
+    analysed: bool,
+}
+
+impl NightlordForcer {
+    fn learn(
+        &mut self,
+        c: &guard::Capture,
+        base: usize,
+        end: usize,
+        dir: &Path,
+        dumped: &mut Vec<usize>,
+    ) {
+        if self.analysed || c.rip != base + RVA_DRAW_FIRST_READ {
+            return;
+        }
+        let Some(k) = c
+            .frames
+            .iter()
+            .position(|&f| f as usize == base + RVA_DRAW_CALLER_RET)
+        else {
+            log("nightlord: draw caller frame not found in the unwound chain");
+            return;
+        };
+        self.analysed = true;
+        let drawn = c.regs[4]; // rsi at the first read = the Nightlord argument
+        let r15 = c.frame_regs[k][7] as usize;
+        let obj = mem::read::<usize>(r15)
+            .filter(|p| mem::is_ptr(*p))
+            .and_then(|p| mem::read::<usize>(p + 0xa8))
+            .filter(|p| mem::is_ptr(*p));
+        let Some(obj) = obj else {
+            log(&format!(
+                "nightlord: settings object not reachable from r15={r15:#x}"
+            ));
+            return;
+        };
+        let Some(vt) = mem::read::<usize>(obj).filter(|p| *p >= base && *p < end) else {
+            log(&format!(
+                "nightlord: settings object {obj:#x} has no vtable in the game image"
+            ));
+            return;
+        };
+        let mut lines = vec![format!(
+            "nightlord: draw got {drawn}; settings object {obj:#x} (r15={r15:#x}), vtable exe+{:#x}",
+            vt - base
+        )];
+        for g in GETTERS {
+            let Some(f) = mem::read::<usize>(vt + g) else {
+                continue;
+            };
+            let t = follow(f);
+            let code = mem::read_vec(t, 32).unwrap_or_default();
+            let rel = |a: usize| {
+                if a >= base && a < end {
+                    format!("exe+{:#x}", a - base)
+                } else {
+                    format!("{a:#x}")
+                }
+            };
+            lines.push(format!(
+                "  getter +{g:#x}: {} -> {}: {}",
+                rel(f),
+                rel(t),
+                hex(&code)
+            ));
+            dump_code_at(t, base, end, dir, dumped);
+            match byte_getter_offset(&code) {
+                Some(off) => {
+                    let v = mem::read::<u8>(obj + off);
+                    let hit = v.map(u64::from) == Some(drawn & 0xff);
+                    lines.push(format!(
+                        "    reads byte obj+{off:#x} = {v:?}{}",
+                        if hit {
+                            "  <- equals the drawn Nightlord"
+                        } else {
+                            ""
+                        }
+                    ));
+                    if hit && (self.field.is_none() || g == NIGHTLORD_GETTER) {
+                        self.field = Some(obj + off);
+                    }
+                }
+                None => lines.push("    not a plain byte field read".into()),
+            }
+        }
+        lines.push(match self.field {
+            Some(a) => format!(
+                "  Nightlord field: {a:#x} (obj+{:#x}); will be forced in later Roundtable visits",
+                a - obj
+            ),
+            None => "  Nightlord field not identified".into(),
+        });
+        let obj_bytes = mem::read_vec(obj, 0x200).unwrap_or_default();
+        for (i, ch) in obj_bytes.chunks(32).enumerate() {
+            lines.push(format!("  obj+{:#05x}: {}", i * 32, hex(ch)));
+        }
+        log(&lines.join("\n"));
+    }
+
+    /// Keep the rolled Nightlord equal to the request while in the Roundtable.
+    fn enforce(&self, want: Option<u8>) {
+        let (Some(addr), Some(want)) = (self.field, want) else {
+            return;
+        };
+        if mem::read::<u8>(addr).is_some_and(|v| v != want) {
+            let before = mem::read::<u8>(addr);
+            let ok = mem::write::<u8>(addr, want);
+            log(&format!(
+                "nightlord: rolled value {before:?} -> {want} ({})",
+                if ok { "written" } else { "write FAILED" }
+            ));
+        }
+    }
+}
+
+/// The game's own Nightlord index for a MapPatternSet row, read from the map cache
+/// (entry +0x24, the value the draw filters on).
+fn game_nightlord(adapter: &mut game::Adapter, set: Option<i32>) -> Option<u8> {
+    let set = set?;
+    let cache = crate::controller::Game::pattern_cache(adapter)?;
+    let e = cache.iter().find(|e| e.set == set)?;
+    mem::read::<i32>(e.handle + 0x24).and_then(|v| u8::try_from(v).ok())
+}
+
+fn dump_code_at(t: usize, base: usize, end: usize, dir: &Path, done: &mut Vec<usize>) {
+    if t < base || t >= end || done.len() >= MAX_DUMPS {
+        return;
+    }
+    let start = (t.saturating_sub(DUMP_SPAN / 2).max(base)) & !0xFFF;
+    if done
+        .iter()
+        .any(|&d| t >= d + 0x800 && t < d + DUMP_SPAN - 0x800)
+    {
+        return;
+    }
+    if let Some(bytes) = mem::read_vec(start, DUMP_SPAN.min(end - start)) {
+        let _ = fs::create_dir_all(dir);
+        if fs::write(dir.join(format!("exe_{:08x}.bin", start - base)), &bytes).is_ok() {
+            done.push(start);
+        }
+    }
+}
+
 fn run() {
     let Some(dir) = dll_dir() else { return };
     if let Ok(mut g) = LOG.lock() {
@@ -399,6 +582,7 @@ fn run() {
     let mut last_reads_log = 0u64;
     let mut picked: Vec<i32> = Vec::new();
     let mut watch = ObjectWatch::new();
+    let mut forcer = NightlordForcer::default();
     let dump_dir = ctl_dir.join(DUMP_DIR);
     let mut dumped: Vec<usize> = Vec::new();
     loop {
@@ -512,6 +696,8 @@ fn run() {
         for c in guard::take_captures(&mut seen) {
             log(&describe_capture(c, base, end, &adapter.tables));
             dump_code(c, base, end, &dump_dir, &mut dumped);
+            forcer.learn(c, base, end, &dump_dir, &mut dumped);
+            forcer.enforce(game_nightlord(&mut adapter, ctl.requested_set()));
         }
         let t = now_ms();
         if t - window_start >= 10_000 {
@@ -548,6 +734,9 @@ fn run() {
             last_phase = Some(phase);
         }
         ctl.tick(&mut adapter, t);
+        if phase == crate::session::Phase::Roundtable {
+            forcer.enforce(game_nightlord(&mut adapter, ctl.requested_set()));
+        }
         std::thread::sleep(TICK);
     }
 }
