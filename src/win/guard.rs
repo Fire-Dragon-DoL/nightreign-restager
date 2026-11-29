@@ -209,8 +209,10 @@ unsafe fn capture(
             ];
             // Fault-proof copies (ReadProcessMemory fails instead of faulting).
             let _ = super::mem::read_into(rip - CODE_BEFORE, &mut slot.code);
-            let words =
-                std::slice::from_raw_parts_mut(slot.stack.as_mut_ptr() as *mut u8, STACK_WORDS * 8);
+            let top: u64;
+            std::arch::asm!("mov {}, gs:[0x8]", out(reg) top, options(nostack, readonly, preserves_flags));
+            let avail = (top.saturating_sub(ctx.Rsp) as usize).min(STACK_WORDS * 8) & !7;
+            let words = std::slice::from_raw_parts_mut(slot.stack.as_mut_ptr() as *mut u8, avail);
             let _ = super::mem::read_into(ctx.Rsp as usize, words);
             if kind != 0 || (rip >= base + UNWIND_RANGE.0 && rip < base + UNWIND_RANGE.1) {
                 unwind(ctx, base, end, &mut slot.frames, &mut slot.frame_regs);
@@ -231,8 +233,14 @@ unsafe fn unwind(
     regs: &mut [[u64; 8]; FRAMES],
 ) {
     let mut c: CONTEXT = *ctx;
-    let stack_lo = ctx.Rsp;
-    let stack_hi = ctx.Rsp + 0x10_0000;
+    // The real bounds of this thread's stack (TEB StackBase / StackLimit). The unwinder
+    // reads the stack directly, so it must never walk past the top: some game threads
+    // have small stacks, and a fault here recurses inside exception dispatch.
+    let (stack_top, stack_limit): (u64, u64);
+    std::arch::asm!("mov {}, gs:[0x8]", out(reg) stack_top, options(nostack, readonly, preserves_flags));
+    std::arch::asm!("mov {}, gs:[0x10]", out(reg) stack_limit, options(nostack, readonly, preserves_flags));
+    let stack_lo = ctx.Rsp.max(stack_limit);
+    let stack_hi = stack_top.saturating_sub(0x1000);
     for (k, slot) in out.iter_mut().enumerate() {
         let pc = c.Rip;
         if (pc as usize) < base || (pc as usize) >= end || c.Rsp < stack_lo || c.Rsp > stack_hi {

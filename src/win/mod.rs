@@ -310,9 +310,8 @@ const RVA_DRAW_FIRST_READ: usize = 0x6b2ccf;
 /// vtable of the expedition settings object that holds the rolled Nightlord (1.3.3.0).
 const RVA_SETTINGS_VTABLE: usize = 0x2c75d20;
 const NIGHTLORD_OFFSET: usize = 0x17c;
-/// 0.11 diagnostic: watch the Nightlord writes without changing anything, to tell
-/// whether the 0.9/0.10 crashes come from the watch itself or from the correction.
-const RECORD_ONLY: bool = true;
+/// Watch the Nightlord writes without correcting them (diagnostic switch).
+const RECORD_ONLY: bool = false;
 
 #[derive(Default)]
 struct NightlordForcer {
