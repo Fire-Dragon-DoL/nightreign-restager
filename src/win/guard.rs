@@ -206,7 +206,11 @@ unsafe fn capture(
             let avail = (top.saturating_sub(ctx.Rsp) as usize).min(STACK_WORDS * 8) & !7;
             let words = std::slice::from_raw_parts_mut(slot.stack.as_mut_ptr() as *mut u8, avail);
             let _ = super::mem::read_into(ctx.Rsp as usize, words);
-            if kind != 0 || (rip >= base + UNWIND_RANGE.0 && rip < base + UNWIND_RANGE.1) {
+            // Unwinding is only safe where the unwind data matches the code: the game's
+            // protection moves code fragments (the Nightlord setter is one) away from
+            // the function whose unwind data covers them, and unwinding from there reads
+            // far past the top of the stack. Writes are traced by a stack scan instead.
+            if kind == 0 && rip >= base + UNWIND_RANGE.0 && rip < base + UNWIND_RANGE.1 {
                 unwind(ctx, base, end, &mut slot.frames, &mut slot.frame_regs);
             }
             CAP_STATE[i].store(2, Release);
