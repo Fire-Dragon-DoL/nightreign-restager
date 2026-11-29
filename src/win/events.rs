@@ -1,6 +1,6 @@
 //! Exception-time event log: written directly from the vectored handler with a
 //! pre-opened file handle and no allocation, so the last lines survive a crash.
-//! File: seed_to_map_events.log next to the main log.
+//! File: restager_events.log next to the main log.
 
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::*};
 use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};

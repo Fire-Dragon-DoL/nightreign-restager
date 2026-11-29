@@ -559,7 +559,7 @@ mod tests {
     }
 
     fn setup(name: &str) -> (Controller, Fake, PathBuf, Arc<Mutex<Vec<String>>>) {
-        let d = std::env::temp_dir().join(format!("seed_to_map_ctl_{name}_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("restager_ctl_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let logs = Arc::new(Mutex::new(Vec::new()));

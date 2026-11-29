@@ -23,7 +23,7 @@ use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::System::Threading::{CreateThread, GetCurrentThreadId};
 
-const LOG_FILE: &str = "seed_to_map.log";
+const LOG_FILE: &str = "restager.log";
 const LOG_LIMIT: u64 = 4 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(250);
 /// Disarm the observer if the game reads watched rows this often (per 10 s).
@@ -537,9 +537,9 @@ fn run() {
     if let Ok(mut g) = LOG.lock() {
         *g = Some(dir.join(LOG_FILE));
     }
-    events::open(&dir.join("seed_to_map_events.log"));
+    events::open(&dir.join("restager_events.log"));
     log(&format!(
-        "Seed to Map {} starting; files live in {}",
+        "Restager {} starting; files live in {}",
         crate::VERSION,
         dir.display()
     ));
@@ -547,12 +547,12 @@ fn run() {
     let version = game::exe_version().unwrap_or_else(|| "unknown".into());
     log(&format!("game: {exe} (file version {version})"));
     if !exe.to_ascii_lowercase().ends_with("nightreign.exe") {
-        log("not nightreign.exe; Seed to Map stays inactive");
+        log("not nightreign.exe; Restager stays inactive");
         return;
     }
     if version != game::SUPPORTED_EXE {
         log(&format!(
-            "unsupported nightreign.exe version {version} (supported: {}); Seed to Map stays inactive and the game is untouched",
+            "unsupported nightreign.exe version {version} (supported: {}); Restager stays inactive and the game is untouched",
             game::SUPPORTED_EXE
         ));
         return;
@@ -581,7 +581,7 @@ fn run() {
                     last_note = e;
                 }
                 if now_ms() - started > 15 * 60 * 1000 {
-                    log("game data never became recognisable; Seed to Map stays inactive");
+                    log("game data never became recognisable; Restager stays inactive");
                     return;
                 }
                 std::thread::sleep(Duration::from_secs(2));
@@ -810,7 +810,7 @@ fn run() {
 
 unsafe extern "system" fn thread_main(_: *mut core::ffi::c_void) -> u32 {
     if std::panic::catch_unwind(run).is_err() {
-        log("internal error (panic); Seed to Map stopped. If an override was active it stays until the game restarts.");
+        log("internal error (panic); Restager stopped. If an override was active it stays until the game restarts.");
         guard::disarm();
     }
     0

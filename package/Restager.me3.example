@@ -1,7 +1,7 @@
 # Add this block to your existing Nightreign .me3 profile (next to the Seamless
 # Co-op and nighter entries). Paths are relative to the .me3 file. Keep the whole
-# SeedToMap folder together: the mod reads and writes its files next to the DLL.
+# Restager folder together: the mod reads and writes its files next to the DLL.
 
 [[natives]]
-path = 'SeedToMap/SeedToMap.dll'
+path = 'Restager/Restager.dll'
 optional = true

@@ -309,7 +309,7 @@ pub struct PatternTable {
     pub patterns: Vec<i32>,
 }
 
-/// The tables Seed to Map uses, recognised by content.
+/// The tables Restager uses, recognised by content.
 pub struct Tables {
     pub sets: ParamTable,
     /// Per-pattern tables; index = observer source id. Always contains LotResultPlayAreaParam.

@@ -1,13 +1,13 @@
 [package]
-name = "seed_to_map"
-version = "0.15.0"
+name = "restager"
+version = "0.16.0"
 edition = "2021"
-description = "Seed to Map: pick an ELDEN RING NIGHTREIGN expedition map by its nightreign-seed-finder.com ID"
+description = "Restager: pick an ELDEN RING NIGHTREIGN expedition map by its nightreign-seed-finder.com ID"
 license = "MIT"
 publish = false
 
 [lib]
-name = "seed_to_map"
+name = "restager"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

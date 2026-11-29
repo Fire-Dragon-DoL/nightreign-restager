@@ -53,8 +53,7 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> std::path::PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("seed_to_map_test_{name}_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("restager_test_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

@@ -1,4 +1,4 @@
-//! Seed to Map: choose an ELDEN RING NIGHTREIGN expedition map by its
+//! Restager: choose an ELDEN RING NIGHTREIGN expedition map by its
 //! nightreign-seed-finder.com ID, and record which map an expedition used.
 //!
 //! Everything except `win` is platform-independent and unit-tested on any host.

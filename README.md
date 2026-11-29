@@ -1,4 +1,4 @@
-# Seed to Map
+# Restager
 
 A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
@@ -13,24 +13,24 @@ IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-f
 
 Requirements: nightreign.exe **1.3.3.0** (PC App 1.03.3) launched through [Mod Engine 3](https://github.com/garyttierney/me3). It works alongside Seamless Co-op and nighter. It hooks no game code, so load order does not matter.
 
-1. Unzip `SeedToMap-<version>.zip`. You get a `SeedToMap` folder.
+1. Unzip `Restager-<version>.zip`. You get a `Restager` folder.
 2. Put the folder next to your existing `.me3` profile.
 3. Add this to the profile:
 
    ```toml
    [[natives]]
-   path = 'SeedToMap/SeedToMap.dll'
+   path = 'Restager/Restager.dll'
    optional = true
    ```
-4. Launch as usual. `SeedToMap/seed_to_map.log` appears within a few seconds.
+4. Launch as usual. `Restager/restager.log` appears within a few seconds.
 
-All files live **in the same folder as `SeedToMap.dll`**, whatever the game's working directory is:
+All files live **in the same folder as `Restager.dll`**, whatever the game's working directory is:
 
 | File | Who writes it | Purpose |
 | --- | --- | --- |
 | `next_seed.json` | you | the map to use for the next departures |
 | `last_seed.json` | the mod | the map the last expedition actually used |
-| `seed_to_map.log` | the mod | what happened and why (rotates at 4 MiB) |
+| `restager.log` | the mod | what happened and why (rotates at 4 MiB) |
 
 ## Use
 
@@ -89,11 +89,11 @@ Safety rules:
 ## Build
 
 ```sh
-./build.sh          # tests + DLL + dist/SeedToMap-<version>.zip
+./build.sh          # tests + DLL + dist/Restager-<version>.zip
 ```
 
 * **Linux/WSL:** Rust stable, `rustup target add x86_64-pc-windows-gnu`, mingw-w64 (`apt install mingw-w64`), python3.
-* **Windows:** Rust stable (MSVC or GNU). `cargo build --release` gives `target/release/seed_to_map.dll`; rename it to `SeedToMap.dll`. `build.sh` also runs in Git Bash.
+* **Windows:** Rust stable (MSVC or GNU). `cargo build --release` gives `target/release/restager.dll`; rename it to `Restager.dll`. `build.sh` also runs in Git Bash.
 
 To regenerate the catalogue from a new website snapshot and param CSV export:
 
