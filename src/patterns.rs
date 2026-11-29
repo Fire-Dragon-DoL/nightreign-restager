@@ -184,8 +184,13 @@ pub fn plan(rows: &[SetRow], pattern_id: i32, expected_set: i32) -> Result<Plan,
             writes.push(Write { row, field, value });
         }
     };
+    // Every row with the requested terrain is boosted, for every Nightlord: in the Deep
+    // of Night the game fixes the Nightlord before the draw, so the draw lands on that
+    // Nightlord's row of this terrain. The controller points all those rows' cache
+    // entries at the requested map.
+    let terrain = target.terrain();
     for (i, r) in rows.iter().enumerate() {
-        if i == s {
+        if r.terrain() == terrain {
             push(i, Field::Weight, FORCED_WEIGHT, rows);
             push(i, Field::Chaos, FORCED_WEIGHT, rows);
         } else {
@@ -262,14 +267,24 @@ pub(crate) mod tests {
                 "{pid}: numbering must not change"
             );
             let s = after.iter().position(|r| r.id == e.set).unwrap();
-            // The requested row dominates both draws of its Nightlord.
-            for f in [Field::Weight, Field::Chaos] {
-                let pool: i32 = after
-                    .iter()
-                    .filter(|r| r.nightlord() == e.nightlord as i32)
-                    .map(|r| get(r, f))
-                    .sum();
-                assert!(get(&after[s], f) * 100 >= pool * 99, "{pid} {f:?}");
+            // For every Nightlord, rows of the requested terrain dominate its draw.
+            let t = after[s].terrain();
+            for n in 0..10 {
+                for f in [Field::Weight, Field::Chaos] {
+                    let pool: i32 = after
+                        .iter()
+                        .filter(|r| r.nightlord() == n)
+                        .map(|r| get(r, f))
+                        .sum();
+                    let hit: i32 = after
+                        .iter()
+                        .filter(|r| r.nightlord() == n && r.terrain() == t)
+                        .map(|r| get(r, f))
+                        .sum();
+                    if after.iter().any(|r| r.nightlord() == n && r.terrain() == t) {
+                        assert!(hit * 100 >= pool * 99, "{pid} nightlord {n} {f:?}");
+                    }
+                }
             }
         }
     }
@@ -305,5 +320,11 @@ pub(crate) mod tests {
         );
         let row30 = after.iter().find(|x| x.id == 30).unwrap();
         assert_eq!((row30.weight, row30.chaos), (1, 1));
+        // Same terrain, other Nightlords: boosted too.
+        let row11 = after.iter().find(|x| x.id == 11).unwrap();
+        assert_eq!(
+            (row11.weight, row11.chaos as i32),
+            (FORCED_WEIGHT, FORCED_WEIGHT)
+        );
     }
 }

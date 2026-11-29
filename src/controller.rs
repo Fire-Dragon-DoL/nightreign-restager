@@ -201,7 +201,7 @@ impl Controller {
         let (pins, how) = match self.pin(game, entry.set, entry.pattern_id(), &[]) {
             Ok(p) => {
                 let n = p.len();
-                (p, format!("exact map pinned in the game's map cache ({n} other maps of the row redirected)"))
+                (p, format!("exact map pinned in the game's map cache ({n} entries of rows with this terrain redirected, for any Nightlord)"))
             }
             Err(e) => (
                 Vec::new(),
@@ -249,12 +249,20 @@ impl Controller {
                 ));
             }
         }
-        let targets: Vec<CacheEntry> = cache.iter().filter(|e| e.set == set).copied().collect();
-        if !targets.iter().any(|e| e.pattern == pattern) {
+        if !cache
+            .iter()
+            .any(|e| e.set == set && (e.pattern == pattern || ours.iter().any(|o| o.0 == e.handle)))
+        {
             return Err(format!(
                 "map {pattern} is not listed for row {set} in the map cache"
             ));
         }
+        // Every row with the requested terrain (any Nightlord) lists only the requested map.
+        let targets: Vec<CacheEntry> = cache
+            .iter()
+            .filter(|e| e.set % 10 == set % 10)
+            .copied()
+            .collect();
         let mut pins = Vec::new();
         for e in targets.iter().filter(|e| e.pattern != pattern) {
             if game.write_cache_pattern(e.handle, pattern) {
@@ -283,7 +291,7 @@ impl Controller {
         };
         if cache
             .iter()
-            .filter(|e| e.set == set)
+            .filter(|e| e.set % 10 == set % 10)
             .all(|e| e.pattern == pattern)
         {
             return;
@@ -508,7 +516,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .iter()
-            .filter(|e| e.set == set)
+            .filter(|e| e.set % 10 == set % 10)
             .all(|e| e.pattern == pattern)
     }
     impl Game for Fake {

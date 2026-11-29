@@ -7,7 +7,7 @@ A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
 IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-finder.com/), for example `000`, `042` or `1105`.
 
-> **Status: 0.4.0, experimental.** Live tests on exe 1.3.3.0 established how the draw works (`exe+0x6b2aa0`): it picks a `MapPatternSet` row by weight from the Nightlord's rows, then one map from a set → map cache built at boot (`[[exe+0x3c13258]+0xc28]`). 0.4.0 forces the row by weight and pins the map by redirecting that row's cache entries to the requested map. In the Deep of Night the Nightlord is chosen before the draw and is not forced yet.
+> **Status: 0.4.0, experimental.** Live tests on exe 1.3.3.0 established how the draw works (`exe+0x6b2aa0`): it picks a `MapPatternSet` row by weight from the Nightlord's rows, then one map from a set → map cache built at boot (`[[exe+0x3c13258]+0xc28]`). 0.4.0 forces the row by weight and pins the map by redirecting that row's cache entries to the requested map. In the Deep of Night the Nightlord is chosen before the draw; 0.5.0 boosts and pins every row of the requested terrain for every Nightlord, so the draw lands on the requested map whatever Nightlord was rolled (whether the fight follows the map's Nightlord is under test).
 
 ## Install
 
@@ -53,8 +53,8 @@ Nightreign draws a map in two steps. First it picks a `MapPatternSet` row (one r
 
 When a valid request is present and you are in the Roundtable Hold, the mod edits the loaded `MapPatternSet` table in memory:
 
-* the requested row gets weight 30000 and every other drawable row gets weight 1, so the requested row is drawn about 99.9% of the time;
-* every entry of the game's set → map cache that belongs to the requested row is pointed at the requested map, so whichever entry the game picks, it gets that map. Only the map value changes, never the cache's keys.
+* every row with the requested terrain (for every Nightlord) gets weight 30000 and every other drawable row gets weight 1, so the draw lands on a row of that terrain about 99.9% of the time;
+* every entry of the game's set → map cache that belongs to those rows is pointed at the requested map, so whichever entry the game picks, it gets that map. Only the map value changes, never the cache's keys.
 
 It restores the original values as soon as the request is removed or changed, but only between expeditions. It never patches code, never writes `regulation.bin`, and does not touch nighter's depth.
 
