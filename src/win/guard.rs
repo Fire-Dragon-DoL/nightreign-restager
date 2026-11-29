@@ -53,7 +53,7 @@ static PEND_PAGE: [[AtomicUsize; 2]; THREADS] =
     [const { [AtomicUsize::new(0), AtomicUsize::new(0)] }; THREADS];
 
 pub struct Capture {
-    /// 0 = observed table read, 1 = pinned field read, 2 = pinned field write.
+    /// 0 = observed table read, 2 = write caught by a hardware breakpoint.
     pub kind: u8,
     pub rip: usize,
     pub addr: usize,
@@ -158,6 +158,14 @@ fn pending_slot(tid: u32, claim: bool) -> Option<usize> {
     None
 }
 
+/// Record a capture from another exception source (hardware breakpoints).
+///
+/// # Safety
+/// `ctx` must be the current thread's exception context.
+pub unsafe fn record_hit(ctx: &CONTEXT, addr: usize, kind: u8) {
+    capture(ctx.Rip as usize, addr, ctx, kind);
+}
+
 unsafe fn capture(
     rip: usize,
     addr: usize,
@@ -254,33 +262,6 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     let ctx = &mut *(*info).ContextRecord;
     if rec.ExceptionCode == STATUS_GUARD_PAGE_VIOLATION {
         let addr = rec.ExceptionInformation[1];
-        let pin_page = PIN_PAGE.load(Acquire);
-        if pin_page != 0 && addr & !(PAGE - 1) == pin_page {
-            PIN_HITS.fetch_add(1, Relaxed);
-            let field = PIN_ADDR.load(Relaxed);
-            if addr <= field && field < addr + 8 {
-                let kind = if rec.ExceptionInformation[0] == 1 {
-                    2
-                } else {
-                    1
-                };
-                if kind == 2 {
-                    PIN_WRITES.fetch_add(1, Relaxed);
-                }
-                capture(ctx.Rip as usize, addr, ctx, kind);
-            }
-            if PIN_ARMED.load(Acquire) {
-                if let Some(s) = pending_slot(GetCurrentThreadId(), true) {
-                    if PEND_PAGE[s][0].load(Relaxed) == 0 {
-                        PEND_PAGE[s][0].store(pin_page, Relaxed);
-                    } else {
-                        PEND_PAGE[s][1].store(pin_page, Relaxed);
-                    }
-                    ctx.EFlags |= TRAP_FLAG;
-                }
-            }
-            return CONTINUE_EXECUTION;
-        }
         let Some(pi) = page_index(addr) else {
             return CONTINUE_SEARCH;
         };
@@ -309,29 +290,25 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return CONTINUE_EXECUTION;
     }
     if rec.ExceptionCode == STATUS_SINGLE_STEP {
+        let bp = super::hwbp::on_single_step(ctx);
         let tid = GetCurrentThreadId();
+        let none = if bp {
+            CONTINUE_EXECUTION
+        } else {
+            CONTINUE_SEARCH
+        };
         let Some(s) = pending_slot(tid, false) else {
-            return CONTINUE_SEARCH;
+            return none;
         };
         let a = PEND_PAGE[s][0].swap(0, AcqRel);
         let b = PEND_PAGE[s][1].swap(0, AcqRel);
         if a == 0 && b == 0 {
-            return CONTINUE_SEARCH;
+            return none;
         }
         ctx.EFlags &= !TRAP_FLAG;
-        let pin_page = PIN_PAGE.load(Acquire);
-        for p in [a, b] {
-            if p == 0 {
-                continue;
-            }
-            if p == pin_page {
-                // The instruction that touched the field has run; undo a new roll at once.
-                pin_fix();
-                if PIN_ARMED.load(Acquire) {
-                    pin_guard(true);
-                }
-            } else if ARMED.load(Acquire) {
-                if let Some(i) = page_index(p) {
+        if ARMED.load(Acquire) {
+            for p in [a, b] {
+                if let Some(i) = (p != 0).then(|| page_index(p)).flatten() {
                     guard(i);
                 }
             }
@@ -388,7 +365,7 @@ pub fn arm(
     Ok(pages.len())
 }
 
-fn install() -> Result<(), String> {
+pub fn install() -> Result<(), String> {
     if !INSTALLED.swap(true, AcqRel) {
         // SAFETY: handler is a valid PVECTORED_EXCEPTION_HANDLER for the process lifetime.
         let h = unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
@@ -398,134 +375,6 @@ fn install() -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-// ---- Pinned byte -------------------------------------------------------------------
-// One byte of a heap object (the rolled Deep of Night Nightlord) is kept at a wanted
-// value: its page is guarded, and right after any instruction touches the page the
-// handler rewrites the byte if it changed. The owning object is re-identified by its
-// vtable before every write, so a freed and reused page is never modified.
-
-const PIN_NONE: u32 = 0x100;
-static PIN_PAGE: AtomicUsize = AtomicUsize::new(0);
-static PIN_PROT: AtomicU32 = AtomicU32::new(0);
-static PIN_ADDR: AtomicUsize = AtomicUsize::new(0);
-static PIN_OBJ: AtomicUsize = AtomicUsize::new(0);
-static PIN_VT: AtomicUsize = AtomicUsize::new(0);
-static PIN_WANT: AtomicU32 = AtomicU32::new(PIN_NONE);
-static PIN_ARMED: AtomicBool = AtomicBool::new(false);
-static PIN_HITS: AtomicU64 = AtomicU64::new(0);
-static PIN_WRITES: AtomicU64 = AtomicU64::new(0);
-static PIN_FIXES: AtomicU64 = AtomicU64::new(0);
-static PIN_LAST_FROM: AtomicU32 = AtomicU32::new(PIN_NONE);
-
-fn pin_guard(on: bool) {
-    let page = PIN_PAGE.load(Acquire);
-    if page == 0 {
-        return;
-    }
-    let prot = PIN_PROT.load(Relaxed) | if on { PAGE_GUARD } else { 0 };
-    let mut old = 0u32;
-    // SAFETY: the page held the pinned object when pinned; VirtualProtect fails harmlessly otherwise.
-    unsafe { VirtualProtect(page as _, PAGE, prot, &mut old) };
-}
-
-/// Rewrite the byte if it differs from the wanted value. The page must be unguarded.
-fn pin_fix() -> bool {
-    let want = PIN_WANT.load(Relaxed);
-    let addr = PIN_ADDR.load(Relaxed);
-    if want >= PIN_NONE || addr == 0 {
-        return false;
-    }
-    let mut vt = [0u8; 8];
-    if !super::mem::read_into(PIN_OBJ.load(Relaxed), &mut vt)
-        || usize::from_le_bytes(vt) != PIN_VT.load(Relaxed)
-    {
-        return false;
-    }
-    let mut cur = [0u8; 1];
-    if !super::mem::read_into(addr, &mut cur) || cur[0] as u32 == want {
-        return false;
-    }
-    // SAFETY: the address lies in the live object identified above, in read-write memory.
-    unsafe { ptr::write_volatile(addr as *mut u8, want as u8) };
-    PIN_LAST_FROM.store(cur[0] as u32, Relaxed);
-    PIN_FIXES.fetch_add(1, Relaxed);
-    true
-}
-
-/// Start keeping `obj + off` (a byte) at `want`. `obj` must start with vtable `vt`.
-pub fn pin(obj: usize, vt: usize, off: usize, want: Option<u8>) -> Result<(), String> {
-    unpin();
-    let addr = obj + off;
-    let page = addr & !(PAGE - 1);
-    let m = super::mem::query(page).ok_or("VirtualQuery failed")?;
-    if m.Protect & PAGE_GUARD != 0 {
-        return Err(format!("page {page:#x} is already guarded"));
-    }
-    if page_index(page).is_some() {
-        return Err("field shares a page with the map observer".into());
-    }
-    install()?;
-    PIN_PROT.store(m.Protect, Relaxed);
-    PIN_OBJ.store(obj, Relaxed);
-    PIN_VT.store(vt, Relaxed);
-    PIN_ADDR.store(addr, Relaxed);
-    PIN_WANT.store(want.map_or(PIN_NONE, u32::from), Relaxed);
-    PIN_PAGE.store(page, Release);
-    pin_fix();
-    PIN_ARMED.store(true, Release);
-    pin_guard(true);
-    Ok(())
-}
-
-pub fn unpin() {
-    if PIN_ARMED.swap(false, AcqRel) {
-        pin_guard(false);
-    }
-    PIN_PAGE.store(0, Release);
-    PIN_ADDR.store(0, Release);
-}
-
-/// Run `f` with the pinned page unguarded (for our own reads of the pinned object).
-pub fn with_pin_unguarded<R>(f: impl FnOnce() -> R) -> R {
-    let armed = PIN_ARMED.load(Acquire);
-    if armed {
-        pin_guard(false);
-    }
-    let r = f();
-    if armed && PIN_ARMED.load(Acquire) {
-        pin_guard(true);
-    }
-    r
-}
-
-pub fn pinned() -> Option<usize> {
-    PIN_ARMED.load(Acquire).then(|| PIN_ADDR.load(Relaxed))
-}
-
-/// Change the wanted value (None = observe only) and apply it now.
-/// Returns Some(previous value) when the byte had to be rewritten.
-pub fn pin_set(want: Option<u8>) -> Option<u8> {
-    PIN_WANT.store(want.map_or(PIN_NONE, u32::from), Relaxed);
-    if !PIN_ARMED.load(Acquire) {
-        return None;
-    }
-    pin_guard(false);
-    let fixed = pin_fix();
-    pin_guard(true);
-    fixed.then(|| PIN_LAST_FROM.load(Relaxed) as u8)
-}
-
-/// (page hits, writes to the field, corrections made, value last overwritten).
-pub fn pin_stats() -> (u64, u64, u64, Option<u8>) {
-    let last = PIN_LAST_FROM.load(Relaxed);
-    (
-        PIN_HITS.load(Relaxed),
-        PIN_WRITES.load(Relaxed),
-        PIN_FIXES.load(Relaxed),
-        (last < PIN_NONE).then_some(last as u8),
-    )
 }
 
 pub fn rearm() {

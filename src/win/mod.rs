@@ -2,6 +2,7 @@
 
 mod game;
 mod guard;
+mod hwbp;
 mod mem;
 
 use crate::catalogue::{website_id, Catalogue};
@@ -102,7 +103,7 @@ fn describe_capture(c: &guard::Capture, base: usize, end: usize, t: &game::Table
     };
     let what = if c.kind != 0 {
         format!(
-            "the rolled Nightlord field {:#x} ({})",
+            "the rolled Nightlord field {:#x} ({}; rip is the instruction after the write)",
             c.addr,
             if c.kind == 2 { "WRITE" } else { "read" }
         )
@@ -308,42 +309,54 @@ const RVA_DRAW_FIRST_READ: usize = 0x6b2ccf;
 /// vtable of the expedition settings object that holds the rolled Nightlord (1.3.3.0).
 const RVA_SETTINGS_VTABLE: usize = 0x2c75d20;
 const NIGHTLORD_OFFSET: usize = 0x17c;
-const PIN_HOT_LIMIT: u64 = 200_000;
 
 #[derive(Default)]
 struct NightlordForcer {
-    obj: Option<usize>,
+    /// Candidate settings objects (the real one once the draw has shown it).
+    objs: Vec<usize>,
+    /// Bit i: objs[i] may be corrected (confirmed, or still unrolled at the scan).
+    fixable: u32,
+    /// The draw confirmed objs[0].
+    confirmed: bool,
     analysed: bool,
     scanned: bool,
-    stats: (u64, u64, u64, Option<u8>),
-    window: (u64, u64),
+    active: bool,
+    last_refresh: u64,
+    stats: ([u64; hwbp::SLOTS], u64, Option<u8>),
 }
 
 impl NightlordForcer {
-    fn field(&self) -> Option<usize> {
-        self.obj.map(|o| o + NIGHTLORD_OFFSET)
+    fn arm(&mut self, base: usize, how: &str) {
+        let (ok, seen) = hwbp::watch(
+            &self.objs,
+            self.fixable,
+            base + RVA_SETTINGS_VTABLE,
+            NIGHTLORD_OFFSET,
+        );
+        self.active = !self.objs.is_empty();
+        self.last_refresh = now_ms();
+        log(&format!(
+            "nightlord: write breakpoints ({how}; corrected mask {:#x}) on {} on {ok}/{seen} threads",
+            self.fixable,
+            self.objs
+                .iter()
+                .map(|o| format!("{:#x}", o + NIGHTLORD_OFFSET))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
 
-    fn attach(&mut self, obj: usize, vt: usize, want: Option<u8>, how: &str) {
-        if self.obj == Some(obj) && guard::pinned().is_some() {
-            return;
-        }
-        self.obj = Some(obj);
-        match guard::pin(obj, vt, NIGHTLORD_OFFSET, want) {
-            Ok(()) => log(&format!(
-                "nightlord: field {:#x} ({how}) is now kept at {want:?}; any new roll is undone as it happens",
-                obj + NIGHTLORD_OFFSET
-            )),
-            Err(e) => log(&format!(
-                "nightlord: field {:#x} ({how}) cannot be watched ({e}); falling back to periodic writes",
-                obj + NIGHTLORD_OFFSET
-            )),
+    fn disarm(&mut self) {
+        if self.active {
+            hwbp::watch(&[], 0, 0, 0);
+            self.active = false;
+            log("nightlord: write breakpoints removed for the expedition");
         }
     }
 
-    /// Find the settings object by its vtable before the first draw of the session.
-    fn find(&mut self, base: usize, want: Option<u8>) {
-        if self.scanned || self.obj.is_some() {
+    /// Find the settings object(s) by vtable before the first draw of the session.
+    fn find(&mut self, base: usize) {
+        if self.scanned || !self.objs.is_empty() {
             return;
         }
         self.scanned = true;
@@ -366,12 +379,24 @@ impl NightlordForcer {
                 .collect::<Vec<_>>()
                 .join(" ")
         ));
-        if ok.len() == 1 {
-            self.attach(ok[0], vt, want, "found by scan");
-        }
+        // An unrolled field (0xff) is the strongest hint; otherwise watch them all.
+        let mut c: Vec<usize> = ok
+            .iter()
+            .copied()
+            .filter(|&o| mem::read::<u8>(o + NIGHTLORD_OFFSET) == Some(0xff))
+            .collect();
+        let rest: Vec<usize> = ok.iter().copied().filter(|o| !c.contains(o)).collect();
+        c.extend(rest);
+        c.truncate(hwbp::SLOTS);
+        self.fixable = c
+            .iter()
+            .enumerate()
+            .filter(|(_, &o)| mem::read::<u8>(o + NIGHTLORD_OFFSET) == Some(0xff))
+            .fold(0, |m, (i, _)| m | (1 << i));
+        self.objs = c;
     }
 
-    fn learn(&mut self, c: &guard::Capture, base: usize, want: Option<u8>) {
+    fn learn(&mut self, c: &guard::Capture, base: usize) {
         if self.analysed || c.rip != base + RVA_DRAW_FIRST_READ {
             return;
         }
@@ -384,7 +409,7 @@ impl NightlordForcer {
             return;
         };
         self.analysed = true;
-        let drawn = c.regs[4]; // rsi at the first read = the Nightlord argument
+        let drawn = c.regs[4];
         let r15 = c.frame_regs[k][7] as usize;
         let obj = mem::read::<usize>(r15)
             .filter(|p| mem::is_ptr(*p))
@@ -396,70 +421,63 @@ impl NightlordForcer {
             ));
             return;
         };
-        let (vt, v, bytes) = guard::with_pin_unguarded(|| {
-            (
-                mem::read::<usize>(obj),
-                mem::read::<u8>(obj + NIGHTLORD_OFFSET),
-                mem::read_vec(obj, 0x200).unwrap_or_default(),
-            )
-        });
-        let mut lines = vec![format!(
-            "nightlord: the draw used {drawn}; settings object {obj:#x}, vtable {}, field now {v:?}",
+        let vt = mem::read::<usize>(obj);
+        let bytes = mem::read_vec(obj + 0x170, 0x20).unwrap_or_default();
+        log(&format!(
+            "nightlord: the draw used {drawn}; settings object {obj:#x} (vtable {}), obj+0x170: {}",
             vt.map(|v| format!("exe+{:#x}", v.wrapping_sub(base)))
-                .unwrap_or_default()
-        )];
-        for (i, ch) in bytes.chunks(32).enumerate() {
-            lines.push(format!("  obj+{:#05x}: {}", i * 32, hex(ch)));
-        }
-        log(&lines.join("\n"));
+                .unwrap_or_default(),
+            hex(&bytes)
+        ));
         if vt == Some(base + RVA_SETTINGS_VTABLE) {
-            self.attach(
-                obj,
-                base + RVA_SETTINGS_VTABLE,
-                want,
-                "seen at the map draw",
-            );
+            self.objs = vec![obj];
+            self.fixable = 1;
+            self.confirmed = true;
         }
     }
 
-    /// Keep the rolled Nightlord equal to the request; report what the watch saw.
-    fn enforce(&mut self, want: Option<u8>) {
-        if guard::pinned().is_some() {
-            if let Some(before) = guard::pin_set(want) {
-                log(&format!("nightlord: field was {before}, set to {want:?}"));
-            }
-            let st = guard::pin_stats();
-            let t = now_ms();
-            if t - self.window.0 >= 10_000 {
-                if st.0 - self.window.1 > PIN_HOT_LIMIT && self.window.0 != 0 {
-                    guard::unpin();
-                    log(&format!(
-                        "nightlord: the watched page was touched {} times in 10 s; watching stopped, falling back to periodic writes",
-                        st.0 - self.window.1
-                    ));
+    fn tick(&mut self, base: usize, phase: crate::session::Phase, want: Option<u8>) {
+        use crate::session::Phase;
+        hwbp::set_want(want);
+        match phase {
+            Phase::Roundtable if want.is_some() => {
+                self.find(base);
+                if !self.objs.is_empty() && (!self.active || self.objs_changed()) {
+                    let how = if self.confirmed {
+                        "confirmed object"
+                    } else {
+                        "candidates"
+                    };
+                    self.arm(base, how);
+                } else if self.active && now_ms() - self.last_refresh >= 3_000 {
+                    hwbp::refresh();
+                    self.last_refresh = now_ms();
                 }
-                self.window = (t, st.0);
+                // Before the roll, keep the value right for the selection screen too.
+                if let Some(&o) = self.objs.first().filter(|_| self.confirmed) {
+                    if let (Some(w), Some(v)) = (want, mem::read::<u8>(o + NIGHTLORD_OFFSET)) {
+                        if v != w && mem::write::<u8>(o + NIGHTLORD_OFFSET, w) {
+                            log(&format!("nightlord: field was {v}, set to {w}"));
+                        }
+                    }
+                }
             }
-            if (st.1, st.2) != (self.stats.1, self.stats.2) {
-                log(&format!(
-                    "nightlord: field written by the game {} time(s), corrected {} time(s) (last rolled value {:?})",
-                    st.1, st.2, st.3
-                ));
-            }
-            self.stats = st;
-            return;
+            Phase::Expedition => self.disarm(),
+            _ => {}
         }
-        let (Some(addr), Some(want)) = (self.field(), want) else {
-            return;
-        };
-        if mem::read::<u8>(addr).is_some_and(|v| v != want) {
-            let before = mem::read::<u8>(addr);
-            let ok = mem::write::<u8>(addr, want);
+        let st = hwbp::stats();
+        if (st.0, st.1) != (self.stats.0, self.stats.1) {
             log(&format!(
-                "nightlord: rolled value {before:?} -> {want} ({})",
-                if ok { "written" } else { "write FAILED" }
+                "nightlord: game writes per watched field {:?}, corrected {} time(s) (last rolled value {:?})",
+                st.0, st.1, st.2
             ));
+            self.stats = st;
         }
+    }
+
+    fn objs_changed(&self) -> bool {
+        let now: Vec<usize> = self.objs.iter().map(|o| o + NIGHTLORD_OFFSET).collect();
+        now != hwbp::watched()
     }
 }
 
@@ -728,9 +746,7 @@ fn run() {
         for c in guard::take_captures(&mut seen) {
             log(&describe_capture(c, base, end, &adapter.tables));
             dump_code(c, base, end, &dump_dir, &mut dumped);
-            let want = game_nightlord(&mut adapter, ctl.requested_set());
-            forcer.learn(c, base, want);
-            forcer.enforce(want);
+            forcer.learn(c, base);
         }
         let t = now_ms();
         if t - window_start >= 10_000 {
@@ -768,10 +784,7 @@ fn run() {
         }
         ctl.tick(&mut adapter, t);
         let want = game_nightlord(&mut adapter, ctl.requested_set());
-        if phase == crate::session::Phase::Roundtable && want.is_some() {
-            forcer.find(base, want);
-        }
-        forcer.enforce(want);
+        forcer.tick(base, phase, want);
         std::thread::sleep(TICK);
     }
 }
