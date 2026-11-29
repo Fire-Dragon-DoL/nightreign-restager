@@ -45,7 +45,7 @@ All files live **in the same folder as `Restager.dll`**, whatever the game's wor
 * Changes made during an expedition apply to the next departure. The current expedition is never touched.
 * `last_seed.json` is written once per expedition, about 45 seconds after it starts. It is written only if the observed map is unambiguous. Otherwise the file is **deleted** and the log says why, so an old ID is never mistaken for the current map.
 
-**Co-op (test build):** the guest's game follows the host's map. Since 0.20 the host also changes the Nightlord at the roll itself (Deep of Night), so the guest should see the same Nightlord without the mod; this is still being tested.
+**Co-op (test build):** the guest's game follows the host's map. Since 0.20 the host also changes the Nightlord at the roll itself (Deep of Night), so the guest sees the same Nightlord without the mod (tested with 1112: the guest saw Balancers and the right map). Only the host needs Restager.
 
 ## How it works
 
