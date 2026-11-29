@@ -110,6 +110,7 @@ fn write(h: isize, b: &Buf) {
 /// `ctx` must be the current thread's exception context.
 pub unsafe fn hit(
     ctx: &windows_sys::Win32::System::Diagnostics::Debug::CONTEXT,
+    what: &str,
     addr: usize,
     value: u8,
     fixed: bool,
@@ -125,7 +126,9 @@ pub unsafe fn hit(
         .x(t)
         .s(" tid=")
         .x(tid as u64)
-        .s(" nightlord write value=")
+        .s(" ")
+        .s(what)
+        .s(" value=")
         .x(value as u64);
     b.s(if fixed { " REPLACED" } else { " kept" });
     b.s(" rip=").x(ctx.Rip);

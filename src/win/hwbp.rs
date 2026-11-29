@@ -6,6 +6,11 @@
 //! vectored handler (guard.rs) calls `on_single_step`, which records the writer and
 //! puts the wanted value back before the game's next instruction runs.
 //!
+//! A slot can also be an execute breakpoint on an instruction of the Nightlord roll
+//! that stores the rolled value from a register: the handler changes the register
+//! before the store runs, so the game itself rolls the wanted Nightlord (and every
+//! copy made from the roll, network messages included, carries it).
+//!
 //! Breakpoints are per thread: `watch` applies them to every thread that exists at
 //! the time, so it is called again periodically to cover new threads.
 
@@ -26,6 +31,12 @@ use windows_sys::Win32::System::Threading::{
 pub const SLOTS: usize = 4;
 const NONE: u32 = 0x100;
 
+/// Slot kinds.
+const WRITE: u32 = 0;
+const EXEC_RCX: u32 = 1;
+const EXEC_RDX: u32 = 2;
+
+static KIND: [AtomicU32; SLOTS] = [const { AtomicU32::new(WRITE) }; SLOTS];
 static ADDR: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
 static OBJ: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
 /// Slots whose writes are corrected (others are only recorded).
@@ -34,6 +45,7 @@ static VT: AtomicUsize = AtomicUsize::new(0);
 static WANT: AtomicU32 = AtomicU32::new(NONE);
 static HITS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 static FIXES: AtomicU64 = AtomicU64::new(0);
+static ROLL_FIXES: AtomicU64 = AtomicU64::new(0);
 static LAST_FROM: AtomicU32 = AtomicU32::new(NONE);
 
 #[repr(C, align(16))]
@@ -60,16 +72,47 @@ pub unsafe fn on_single_step(ctx: &mut CONTEXT) -> bool {
         }
         ours = true;
         HITS[i].fetch_add(1, Relaxed);
+        let kind = KIND[i].load(Relaxed);
+        if kind != WRITE {
+            if ctx.Rip as usize != addr {
+                continue;
+            }
+            let reg = if kind == EXEC_RCX {
+                &mut ctx.Rcx
+            } else {
+                &mut ctx.Rdx
+            };
+            let cur = (*reg & 0xff) as u8;
+            let fixed = fix_roll(reg);
+            super::events::hit(ctx, "nightlord roll", addr, cur, fixed);
+            super::guard::record_hit(ctx, addr, 2);
+            // Resume flag: run the instruction instead of breaking on it again.
+            ctx.EFlags |= 0x1_0000;
+            continue;
+        }
         let mut cur = [0xEEu8; 1];
         let _ = super::mem::read_into(addr, &mut cur);
         let fixed = fix(i);
-        super::events::hit(ctx, addr, cur[0], fixed);
+        super::events::hit(ctx, "nightlord write", addr, cur[0], fixed);
         super::guard::record_hit(ctx, addr, 2);
     }
     if ours {
         ctx.Dr6 &= !0xF;
     }
     ours
+}
+
+/// Replace the rolled Nightlord in the low byte of `reg` (only a real roll, 0..=9).
+fn fix_roll(reg: &mut u64) -> bool {
+    let want = WANT.load(Relaxed);
+    let cur = (*reg & 0xff) as u32;
+    if want >= NONE || cur > 9 || cur == want {
+        return false;
+    }
+    *reg = (*reg & !0xff) | want as u64;
+    LAST_FROM.store(cur, Relaxed);
+    ROLL_FIXES.fetch_add(1, Relaxed);
+    true
 }
 
 /// Put the wanted value back into slot `i` if its object is still the one we watch.
@@ -99,16 +142,49 @@ fn fix(i: usize) -> bool {
     true
 }
 
-/// Watch `obj + off` for each object (at most SLOTS); objects must start with `vt`.
-/// Bit i of `fixable` lets slot i be corrected; the others are only recorded.
-/// An empty list removes all breakpoints. Returns (threads updated, threads seen).
-pub fn watch(objs: &[usize], fixable: u32, vt: usize, off: usize) -> (usize, usize) {
-    FIXABLE.store(fixable, Relaxed);
+/// Which register an execute breakpoint rewrites.
+#[derive(Clone, Copy)]
+pub enum Reg {
+    Cl,
+    Dl,
+}
+
+/// Execute breakpoints on `rolls` (instruction address, register holding the rolled
+/// value), then watch `obj + off` for each object in the remaining slots; objects must
+/// start with `vt`. Bit i of `fixable` lets objs[i] be corrected; the others are only
+/// recorded. Empty lists remove all breakpoints. Returns (threads updated, threads seen).
+pub fn watch(
+    rolls: &[(usize, Reg)],
+    objs: &[usize],
+    fixable: u32,
+    vt: usize,
+    off: usize,
+) -> (usize, usize) {
+    let rolls = &rolls[..rolls.len().min(SLOTS)];
+    let mut fix_mask = 0;
     for i in 0..SLOTS {
-        let o = objs.get(i).copied().unwrap_or(0);
+        if let Some(&(a, r)) = rolls.get(i) {
+            KIND[i].store(
+                match r {
+                    Reg::Cl => EXEC_RCX,
+                    Reg::Dl => EXEC_RDX,
+                },
+                Relaxed,
+            );
+            OBJ[i].store(0, Relaxed);
+            ADDR[i].store(a, Relaxed);
+            continue;
+        }
+        let k = i - rolls.len();
+        let o = objs.get(k).copied().unwrap_or(0);
+        if fixable & (1 << k) != 0 {
+            fix_mask |= 1 << i;
+        }
+        KIND[i].store(WRITE, Relaxed);
         OBJ[i].store(o, Relaxed);
         ADDR[i].store(if o == 0 { 0 } else { o + off }, Relaxed);
     }
+    FIXABLE.store(fix_mask, Relaxed);
     VT.store(vt, Relaxed);
     if super::guard::install().is_err() {
         return (0, 0);
@@ -122,8 +198,9 @@ pub fn refresh() -> (usize, usize) {
     let mut dr7: u64 = 0;
     for (i, a) in addrs.iter().enumerate() {
         if *a != 0 {
-            // Local enable, RW = 01 (write), LEN = 00 (1 byte).
-            dr7 |= (1 << (2 * i)) | (0b01 << (16 + 4 * i));
+            // Local enable; LEN = 00 (1 byte); RW = 01 (write) or 00 (execute).
+            let rw = if KIND[i].load(Relaxed) == WRITE { 0b01 } else { 0b00 };
+            dr7 |= (1 << (2 * i)) | (rw << (16 + 4 * i));
         }
     }
     let (mut ok, mut seen) = (0, 0);
@@ -195,19 +272,29 @@ pub fn set_want(want: Option<u8>) {
     WANT.store(want.map_or(NONE, u32::from), Relaxed);
 }
 
+/// Watched data addresses (write slots only).
 pub fn watched() -> Vec<usize> {
     (0..SLOTS)
+        .filter(|&i| KIND[i].load(Relaxed) == WRITE)
         .map(|i| ADDR[i].load(Relaxed))
         .filter(|&a| a != 0)
         .collect()
 }
 
-/// (writes seen per slot, corrections made, value last overwritten).
-pub fn stats() -> ([u64; SLOTS], u64, Option<u8>) {
+/// Hits per slot, field corrections, roll corrections, value last overwritten.
+pub struct Stats {
+    pub hits: [u64; SLOTS],
+    pub fixes: u64,
+    pub roll_fixes: u64,
+    pub last: Option<u8>,
+}
+
+pub fn stats() -> Stats {
     let last = LAST_FROM.load(Relaxed);
-    (
-        std::array::from_fn(|i| HITS[i].load(Relaxed)),
-        FIXES.load(Relaxed),
-        (last < NONE).then_some(last as u8),
-    )
+    Stats {
+        hits: std::array::from_fn(|i| HITS[i].load(Relaxed)),
+        fixes: FIXES.load(Relaxed),
+        roll_fixes: ROLL_FIXES.load(Relaxed),
+        last: (last < NONE).then_some(last as u8),
+    }
 }

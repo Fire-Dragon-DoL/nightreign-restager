@@ -321,6 +321,13 @@ const RVA_DRAW_FIRST_READ: usize = 0x6b2ccf;
 /// vtable of the expedition settings object that holds the rolled Nightlord (1.3.3.0).
 const RVA_SETTINGS_VTABLE: usize = 0x2c75d20;
 const NIGHTLORD_OFFSET: usize = 0x17c;
+/// The Nightlord roll (exe+0xe7ddb0, 1.3.3.0) stores its result through r8 at two
+/// places: a pick forced by an event flag (`mov [r8],cl`) and the weighted random pick
+/// (`mov [r8],dl`). Execute breakpoints there make the roll itself give the wanted one.
+const ROLL_STORES: [(usize, [u8; 3], hwbp::Reg); 2] = [
+    (0xe7e0d1, [0x41, 0x88, 0x08], hwbp::Reg::Cl),
+    (0xe7e109, [0x41, 0x88, 0x10], hwbp::Reg::Dl),
+];
 /// Watch the Nightlord writes without correcting them (diagnostic switch).
 const RECORD_ONLY: bool = false;
 
@@ -336,21 +343,51 @@ struct NightlordForcer {
     scanned: bool,
     active: bool,
     last_refresh: u64,
-    stats: ([u64; hwbp::SLOTS], u64, Option<u8>),
+    /// Roll instructions verified for this exe (None until checked).
+    rolls: Option<Vec<(usize, hwbp::Reg)>>,
+    stats: (Vec<u64>, u64, u64),
 }
 
 impl NightlordForcer {
+    fn rolls(&mut self, base: usize) -> Vec<(usize, hwbp::Reg)> {
+        if self.rolls.is_none() {
+            let ok: Vec<(usize, hwbp::Reg)> = ROLL_STORES
+                .iter()
+                .filter(|(rva, code, _)| {
+                    mem::read_vec(base + rva, 3).is_some_and(|b| b == code)
+                })
+                .map(|&(rva, _, r)| (base + rva, r))
+                .collect();
+            log(&format!(
+                "nightlord: {}/{} roll instructions found{}",
+                ok.len(),
+                ROLL_STORES.len(),
+                if ok.len() == ROLL_STORES.len() {
+                    ""
+                } else {
+                    " (different game version? the roll is not changed)"
+                }
+            ));
+            self.rolls = Some(if ok.len() == ROLL_STORES.len() { ok } else { Vec::new() });
+        }
+        self.rolls.clone().unwrap_or_default()
+    }
+
     fn arm(&mut self, base: usize, how: &str) {
+        let rolls = if RECORD_ONLY { Vec::new() } else { self.rolls(base) };
+        self.objs.truncate(hwbp::SLOTS - rolls.len());
         let (ok, seen) = hwbp::watch(
+            &rolls,
             &self.objs,
             self.fixable,
             base + RVA_SETTINGS_VTABLE,
             NIGHTLORD_OFFSET,
         );
-        self.active = !self.objs.is_empty();
+        self.active = !self.objs.is_empty() || !rolls.is_empty();
         self.last_refresh = now_ms();
         log(&format!(
-            "nightlord: write breakpoints ({how}; corrected mask {:#x}) on {} on {ok}/{seen} threads",
+            "nightlord: {} roll breakpoint(s); write breakpoints ({how}; corrected mask {:#x}) on {} on {ok}/{seen} threads",
+            rolls.len(),
             self.fixable,
             self.objs
                 .iter()
@@ -362,7 +399,7 @@ impl NightlordForcer {
 
     fn disarm(&mut self) {
         if self.active {
-            hwbp::watch(&[], 0, 0, 0);
+            hwbp::watch(&[], &[], 0, 0, 0);
             self.active = false;
             log("nightlord: write breakpoints removed for the expedition");
         }
@@ -456,7 +493,8 @@ impl NightlordForcer {
         match phase {
             Phase::Roundtable if want.is_some() => {
                 self.find(base);
-                if !self.objs.is_empty() && (!self.active || self.objs_changed()) {
+                let can = !self.objs.is_empty() || (!RECORD_ONLY && !self.rolls(base).is_empty());
+                if can && (!self.active || self.objs_changed()) {
                     let how = if self.confirmed {
                         "confirmed object"
                     } else {
@@ -480,12 +518,13 @@ impl NightlordForcer {
             _ => {}
         }
         let st = hwbp::stats();
-        if (st.0, st.1) != (self.stats.0, self.stats.1) {
+        let now = (st.hits.to_vec(), st.fixes, st.roll_fixes);
+        if now != self.stats {
             log(&format!(
-                "nightlord: game writes per watched field {:?}, corrected {} time(s) (last rolled value {:?})",
-                st.0, st.1, st.2
+                "nightlord: breakpoint hits per slot {:?}, rolls changed {} time(s), field corrected {} time(s) (last value replaced {:?})",
+                st.hits, st.roll_fixes, st.fixes, st.last
             ));
-            self.stats = st;
+            self.stats = now;
         }
     }
 
