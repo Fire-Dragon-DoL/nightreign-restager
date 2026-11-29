@@ -141,7 +141,7 @@ const DUMP_DIR: &str = "code_dumps";
 /// Observer source id for "the draw picked a row with a single listed map".
 const DRAW_SOURCE: u8 = 200;
 const DUMP_SPAN: usize = 0x8000;
-const MAX_DUMPS: usize = 64;
+const MAX_DUMPS: usize = 160;
 
 /// Save the game code around a reader and its callers, for offline disassembly.
 /// Files are `code_dumps/exe_<rva>.bin`, each DUMP_SPAN bytes starting at that RVA.
@@ -152,7 +152,7 @@ fn dump_code(c: &guard::Capture, base: usize, end: usize, dir: &Path, done: &mut
             .iter()
             .map(|&v| v as usize)
             .filter(|&v| v >= base && v < end)
-            .take(10),
+            .take(40),
     );
     for t in targets {
         if done.len() >= MAX_DUMPS {
@@ -203,6 +203,78 @@ fn dump_fixed(base: usize, end: usize, dir: &Path) {
         }
     }
     log(&format!("saved {n} code regions to {DUMP_DIR}"));
+}
+
+/// The object at `[exe+0x3c13258]` owns the map cache and many small expedition
+/// settings read by getters next to the draw's caller (+0xb40..+0xb44, +0xad8, ...).
+/// Watch it to find where the rolled Deep of Night Nightlord is stored.
+const RVA_GAME_OBJECT: usize = 0x3C1_3258;
+const WATCH_LEN: usize = 0x1000;
+
+struct ObjectWatch {
+    addr: usize,
+    prev: Vec<u8>,
+    changes: Vec<u8>,
+}
+
+impl ObjectWatch {
+    fn new() -> Self {
+        Self {
+            addr: 0,
+            prev: Vec::new(),
+            changes: vec![0; WATCH_LEN / 4],
+        }
+    }
+
+    fn snapshot(base: usize) -> Option<(usize, Vec<u8>)> {
+        let a = mem::read::<usize>(base + RVA_GAME_OBJECT).filter(|p| mem::is_ptr(*p))?;
+        Some((a, mem::read_vec(a, WATCH_LEN)?))
+    }
+
+    /// Log 32-bit fields that changed, ignoring ones that change all the time.
+    fn tick(&mut self, base: usize, phase: crate::session::Phase) {
+        let Some((addr, now)) = Self::snapshot(base) else {
+            return;
+        };
+        if addr != self.addr {
+            log(&format!("game object at {addr:#x}"));
+            self.addr = addr;
+            self.prev = now;
+            self.changes.iter_mut().for_each(|c| *c = 0);
+            return;
+        }
+        let mut lines = Vec::new();
+        for i in 0..WATCH_LEN / 4 {
+            let o = i * 4;
+            let (a, b) = (&self.prev[o..o + 4], &now[o..o + 4]);
+            if a != b {
+                self.changes[i] = self.changes[i].saturating_add(1);
+                if self.changes[i] <= 6 {
+                    let av = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
+                    let bv = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    lines.push(format!("+{o:#05x}: {av:#x} -> {bv:#x}"));
+                }
+            }
+        }
+        if !lines.is_empty() {
+            log(&format!(
+                "game object changed ({phase:?}): {}",
+                lines.join("  ")
+            ));
+        }
+        self.prev = now;
+    }
+
+    fn dump(&self, base: usize, why: &str) {
+        let Some((_, now)) = Self::snapshot(base) else {
+            return;
+        };
+        let mut out = format!("game object +0xa00..+0xe00 ({why}):");
+        for (i, chunk) in now[0xa00..0xe00].chunks(32).enumerate() {
+            out.push_str(&format!("\n  +{:#05x}: {}", 0xa00 + i * 32, hex(chunk)));
+        }
+        log(&out);
+    }
 }
 
 fn run() {
@@ -309,6 +381,7 @@ fn run() {
     let mut sets: BTreeMap<(usize, i32), u32> = BTreeMap::new();
     let mut last_reads_log = 0u64;
     let mut picked: Vec<i32> = Vec::new();
+    let mut watch = ObjectWatch::new();
     let dump_dir = ctl_dir.join(DUMP_DIR);
     let mut dumped: Vec<usize> = Vec::new();
     loop {
@@ -338,6 +411,9 @@ fn run() {
         // The draw reads +0x8..+0xc of the row it picked. If the map cache lists a
         // single map for that row (always true while an override is pinned), that is
         // the expedition's map.
+        if !picked.is_empty() {
+            watch.dump(base, "map draw");
+        }
         for row in picked.drain(..) {
             let maps: std::collections::BTreeSet<i32> =
                 crate::controller::Game::pattern_cache(&mut adapter)
@@ -431,8 +507,10 @@ fn run() {
             window_base = guard::total_hits();
         }
         let phase = crate::controller::Game::phase(&mut adapter);
+        watch.tick(base, phase);
         if last_phase != Some(phase) {
             log(&format!("phase: {phase:?}"));
+            watch.dump(base, &format!("entering {phase:?}"));
             if phase == crate::session::Phase::Roundtable {
                 if !observer_ready {
                     observer_ready = true;
