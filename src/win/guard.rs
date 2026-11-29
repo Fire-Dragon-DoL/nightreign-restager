@@ -14,7 +14,8 @@ use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_GUARD};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 const PAGE: usize = 0x1000;
-const MAX_PAGES: usize = 64;
+const MAX_PAGES: usize = 256;
+const MAX_WATCH: usize = 8;
 const RING: usize = 16384;
 const THREADS: usize = 256;
 pub const CAPTURES: usize = 24;
@@ -36,10 +37,8 @@ static PAGES: [AtomicUsize; MAX_PAGES] = [const { AtomicUsize::new(0) }; MAX_PAG
 static PROTECT: [AtomicU32; MAX_PAGES] = [const { AtomicU32::new(0) }; MAX_PAGES];
 
 /// Watched byte ranges: [start, end).
-static WATCH: [[AtomicUsize; 2]; 2] = [
-    [AtomicUsize::new(0), AtomicUsize::new(0)],
-    [AtomicUsize::new(0), AtomicUsize::new(0)],
-];
+static WATCH: [[AtomicUsize; 2]; MAX_WATCH] =
+    [const { [AtomicUsize::new(0), AtomicUsize::new(0)] }; MAX_WATCH];
 
 static EV_ADDR: [AtomicUsize; RING] = [const { AtomicUsize::new(0) }; RING];
 static EV_RIP: [AtomicUsize; RING] = [const { AtomicUsize::new(0) }; RING];
@@ -75,8 +74,22 @@ static mut CAP_DATA: [Capture; CAPTURES] = [const {
 
 fn page_index(addr: usize) -> Option<usize> {
     let p = addr & !(PAGE - 1);
+    // PAGES[..n] is sorted (see `arm`): binary search.
     let n = PAGE_COUNT.load(Acquire);
-    (0..n).find(|&i| PAGES[i].load(Relaxed) == p)
+    let (mut lo, mut hi) = (0usize, n);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let v = PAGES[mid].load(Relaxed);
+        if v == p {
+            return Some(mid);
+        }
+        if v < p {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    None
 }
 
 fn watched(addr: usize) -> bool {
@@ -241,7 +254,7 @@ pub fn arm(
     IMAGE[1].store(image.1, Relaxed);
     IGNORE_TID.store(ignore_tid, Relaxed);
     let mut pages = Vec::new();
-    for (k, &(s, e)) in ranges.iter().take(2).enumerate() {
+    for (k, &(s, e)) in ranges.iter().take(MAX_WATCH).enumerate() {
         WATCH[k][0].store(s, Relaxed);
         WATCH[k][1].store(e, Relaxed);
         let mut p = s & !(PAGE - 1);
@@ -252,6 +265,8 @@ pub fn arm(
             p += PAGE;
         }
     }
+    pages.sort_unstable();
+    pages.dedup();
     if pages.len() > MAX_PAGES {
         return Err(format!("{} pages to watch, limit {MAX_PAGES}", pages.len()));
     }

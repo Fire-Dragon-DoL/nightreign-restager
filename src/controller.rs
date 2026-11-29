@@ -15,7 +15,8 @@ pub trait Game {
     fn read_sets(&mut self) -> Option<Vec<SetRow>>;
     fn write_set(&mut self, row: usize, field: Field, value: i32) -> bool;
     /// Pattern ids whose per-pattern rows the game read since the last call.
-    fn drain_pattern_reads(&mut self) -> Vec<i32>;
+    /// (source table, pattern id) pairs read since the last call.
+    fn drain_pattern_reads(&mut self) -> Vec<(u8, i32)>;
 }
 
 pub const INPUT_POLL_MS: u64 = 1_000;
@@ -358,7 +359,7 @@ mod tests {
     struct Fake {
         rows: Vec<SetRow>,
         phase: Phase,
-        reads: Vec<i32>,
+        reads: Vec<(u8, i32)>,
         fail_writes: bool,
     }
     impl Game for Fake {
@@ -375,7 +376,7 @@ mod tests {
             self.rows = patterns::applied(&self.rows, &[patterns::Write { row, field, value }]);
             true
         }
-        fn drain_pattern_reads(&mut self) -> Vec<i32> {
+        fn drain_pattern_reads(&mut self) -> Vec<(u8, i32)> {
             std::mem::take(&mut self.reads)
         }
     }
@@ -445,7 +446,7 @@ mod tests {
         set_input(&d, r#"{"seedFinderID":"143"}"#);
         c.tick(&mut g, 0);
         let forced = g.rows.clone();
-        g.reads = vec![143, 143];
+        g.reads = vec![(0, 143), (0, 143)];
         c.tick(&mut g, 1_000);
         g.phase = Phase::Expedition;
         // Removing the input mid-expedition changes nothing.
@@ -471,7 +472,7 @@ mod tests {
         let (mut c, mut g, d, logs) = setup("mismatch");
         set_input(&d, r#"{"seedFinderID":"143"}"#);
         c.tick(&mut g, 0);
-        g.reads = vec![141];
+        g.reads = vec![(0, 141)];
         c.tick(&mut g, 1);
         g.phase = Phase::Expedition;
         c.tick(&mut g, 2);

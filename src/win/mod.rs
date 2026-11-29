@@ -25,7 +25,7 @@ const LOG_FILE: &str = "seed_to_map.log";
 const LOG_LIMIT: u64 = 4 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(250);
 /// Disarm the observer if the game reads watched rows this often (per 10 s).
-const HOT_LIMIT: u64 = 60_000;
+const HOT_LIMIT: u64 = 120_000;
 
 static LOG: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -100,8 +100,17 @@ fn describe_capture(c: &guard::Capture, base: usize, end: usize, t: &game::Table
             format!("{v:#x}")
         }
     };
-    let what = if let Some((r, o)) = t.play_area.row_of(c.addr) {
-        format!("LotResultPlayAreaParam row {} +{o:#x}", t.play_area.ids[r])
+    let what = if let Some((pt, r, o)) = t
+        .patterns
+        .iter()
+        .find_map(|pt| pt.table.row_of(c.addr).map(|(r, o)| (pt, r, o)))
+    {
+        format!(
+            "{} row {} (pattern {}) +{o:#x}",
+            pt.name,
+            pt.table.ids[r],
+            website_id(pt.patterns[r])
+        )
     } else if let Some((r, o)) = t.sets.row_of(c.addr) {
         format!("MapPatternSet row {} +{o:#x}", t.sets.ids[r])
     } else {
@@ -126,6 +135,43 @@ fn describe_capture(c: &guard::Capture, base: usize, end: usize, t: &game::Table
         hex(&c.code),
         stack.join(" ")
     )
+}
+
+const DUMP_DIR: &str = "code_dumps";
+const DUMP_SPAN: usize = 0x8000;
+const MAX_DUMPS: usize = 64;
+
+/// Save the game code around a reader and its callers, for offline disassembly.
+/// Files are `code_dumps/exe_<rva>.bin`, each DUMP_SPAN bytes starting at that RVA.
+fn dump_code(c: &guard::Capture, base: usize, end: usize, dir: &Path, done: &mut Vec<usize>) {
+    let mut targets = vec![c.rip];
+    targets.extend(
+        c.stack
+            .iter()
+            .map(|&v| v as usize)
+            .filter(|&v| v >= base && v < end)
+            .take(10),
+    );
+    for t in targets {
+        if done.len() >= MAX_DUMPS {
+            return;
+        }
+        let start = (t.saturating_sub(DUMP_SPAN / 2).max(base)) & !0xFFF;
+        if done
+            .iter()
+            .any(|&d| t >= d + 0x800 && t < d + DUMP_SPAN - 0x800)
+        {
+            continue;
+        }
+        let Some(bytes) = mem::read_vec(start, DUMP_SPAN.min(end - start)) else {
+            continue;
+        };
+        let _ = fs::create_dir_all(dir);
+        let path = dir.join(format!("exe_{:08x}.bin", start - base));
+        if fs::write(&path, &bytes).is_ok() {
+            done.push(start);
+        }
+    }
 }
 
 fn run() {
@@ -168,7 +214,7 @@ fn run() {
     let started = now_ms();
     let mut last_note = String::new();
     let tables = loop {
-        match game::find_tables(base) {
+        match game::find_tables(base, &|p| catalogue.by_pattern(p).is_some()) {
             Ok(t) => break t,
             Err(e) => {
                 if e != last_note {
@@ -184,23 +230,30 @@ fn run() {
         }
     };
     log(&format!(
-        "found MapPatternSet ({} rows of {} bytes, file {:#x}, slot {:#x}) and LotResultPlayAreaParam ({} rows of {} bytes, file {:#x}, slot {:#x})",
+        "found MapPatternSet ({} rows of {} bytes, file {:#x}, slot {:#x})",
         tables.sets.ids.len(),
         tables.sets.row_size,
         tables.sets.file,
-        tables.sets.slot,
-        tables.play_area.ids.len(),
-        tables.play_area.row_size,
-        tables.play_area.file,
-        tables.play_area.slot
+        tables.sets.slot
     ));
+    for pt in &tables.patterns {
+        log(&format!(
+            "found {} ({} rows of {} bytes, file {:#x})",
+            pt.name,
+            pt.table.ids.len(),
+            pt.table.row_size,
+            pt.table.file
+        ));
+    }
 
     // SAFETY: trivial.
     let me = unsafe { GetCurrentThreadId() };
-    let ranges = [
-        (tables.play_area.data, tables.play_area.data_end()),
-        (tables.sets.data, tables.sets.data_end()),
-    ];
+    let mut ranges: Vec<(usize, usize)> = tables
+        .patterns
+        .iter()
+        .map(|pt| (pt.table.data, pt.table.data_end()))
+        .collect();
+    ranges.push((tables.sets.data, tables.sets.data_end()));
     match guard::arm((base, end), &ranges, me) {
         Ok(n) => log(&format!("map observer armed on {n} pages")),
         Err(e) => log(&format!(
@@ -213,6 +266,7 @@ fn run() {
         tables,
         pending_reads: Vec::new(),
     };
+    let ctl_dir = dir.clone();
     let mut ctl = Controller::new(catalogue, dir, Box::new(|s: &str| log(s)));
     ctl.report_coverage(&mut adapter);
 
@@ -222,9 +276,11 @@ fn run() {
     let mut window_start = now_ms();
     let mut window_base = guard::total_hits();
     let mut last_phase = None;
-    let mut pa: BTreeMap<i32, u32> = BTreeMap::new();
-    let mut sets: BTreeMap<(i32, usize), u32> = BTreeMap::new();
+    let mut pa: BTreeMap<(usize, i32), u32> = BTreeMap::new();
+    let mut sets: BTreeMap<(usize, i32), u32> = BTreeMap::new();
     let mut last_reads_log = 0u64;
+    let dump_dir = ctl_dir.join(DUMP_DIR);
+    let mut dumped: Vec<usize> = Vec::new();
     loop {
         events.clear();
         let lost = guard::drain(&mut cursor, &mut events);
@@ -232,38 +288,75 @@ fn run() {
             log(&format!("observer: {lost} events lost (ring overflow)"));
         }
         for &(addr, _rip) in &events {
-            if let Some((r, _)) = adapter.tables.play_area.row_of(addr) {
-                let id = adapter.tables.play_area.ids[r];
-                adapter.pending_reads.push(id);
-                *pa.entry(id).or_default() += 1;
+            let hit = adapter
+                .tables
+                .patterns
+                .iter()
+                .enumerate()
+                .find_map(|(i, pt)| pt.table.row_of(addr).map(|(r, _)| (i, pt.patterns[r])));
+            if let Some((src, pid)) = hit {
+                adapter.pending_reads.push((src as u8, pid));
+                *pa.entry((src, pid)).or_default() += 1;
             } else if let Some((r, off)) = adapter.tables.sets.row_of(addr) {
-                *sets.entry((adapter.tables.sets.ids[r], off)).or_default() += 1;
+                *sets.entry((off, adapter.tables.sets.ids[r])).or_default() += 1;
             }
         }
         if (!pa.is_empty() || !sets.is_empty()) && now_ms() - last_reads_log >= 5_000 {
-            let pa_s: Vec<String> = pa
-                .iter()
-                .take(60)
-                .map(|(p, n)| format!("{}x{n}", website_id(*p)))
+            let mut lines = Vec::new();
+            for (i, pt) in adapter.tables.patterns.iter().enumerate() {
+                let ids: Vec<String> = pa
+                    .iter()
+                    .filter(|((s, _), _)| *s == i)
+                    .map(|((_, p), n)| format!("{}x{n}", website_id(*p)))
+                    .collect();
+                if !ids.is_empty() {
+                    let more = if ids.len() > 80 {
+                        format!(" ... ({} patterns)", ids.len())
+                    } else {
+                        String::new()
+                    };
+                    lines.push(format!(
+                        "  {}: {}{more}",
+                        pt.name,
+                        ids[..ids.len().min(80)].join(" ")
+                    ));
+                }
+            }
+            let mut offs: Vec<usize> = sets.keys().map(|(o, _)| *o).collect();
+            offs.dedup();
+            for o in offs {
+                let rows: Vec<String> = sets
+                    .iter()
+                    .filter(|((x, _), _)| *x == o)
+                    .map(|((_, r), n)| format!("{r}x{n}"))
+                    .collect();
+                lines.push(format!("  MapPatternSet +{o:#x}: {}", rows.join(" ")));
+            }
+            // Fields +0x8..+0xc are read only for the row the draw picked.
+            let picked: std::collections::BTreeSet<i32> = sets
+                .keys()
+                .filter(|(o, _)| *o == 0x8)
+                .map(|(_, r)| *r)
                 .collect();
-            let set_s: Vec<String> = sets
-                .iter()
-                .take(60)
-                .map(|((r, o), n)| format!("{r}+{o:#x}x{n}"))
-                .collect();
-            log(&format!(
-                "observed reads: patterns [{}{}] MapPatternSet [{}{}]",
-                pa_s.join(" "),
-                if pa.len() > 60 { " ..." } else { "" },
-                set_s.join(" "),
-                if sets.len() > 60 { " ..." } else { "" }
-            ));
+            for r in picked {
+                lines.push(format!(
+                    "  draw picked MapPatternSet row {r} ({} / {})",
+                    crate::catalogue::NIGHTLORDS
+                        .get((r % 1000 / 10) as usize)
+                        .unwrap_or(&"?"),
+                    crate::catalogue::TERRAINS
+                        .get((r % 10) as usize)
+                        .unwrap_or(&"?")
+                ));
+            }
+            log(&format!("observed reads:\n{}", lines.join("\n")));
             pa.clear();
             sets.clear();
             last_reads_log = now_ms();
         }
         for c in guard::take_captures(&mut seen) {
             log(&describe_capture(c, base, end, &adapter.tables));
+            dump_code(c, base, end, &dump_dir, &mut dumped);
         }
         let t = now_ms();
         if t - window_start >= 10_000 {

@@ -227,51 +227,130 @@ fn is_map_pattern_set(t: &ParamTable) -> bool {
     })
 }
 
-fn is_play_area(t: &ParamTable) -> bool {
-    if t.row_size != PLAY_AREA_ROW || !(300..=10_000).contains(&t.ids.len()) {
-        return false;
-    }
-    let Some(block) = mem::read_vec(t.data, t.ids.len() * t.row_size) else {
-        return false;
-    };
-    t.ids.iter().enumerate().all(|(i, &id)| {
-        let o = i * t.row_size + PLAY_AREA_PATTERN_ID;
-        block
-            .get(o..o + 4)
-            .and_then(|b| b.try_into().ok())
-            .map(i32::from_le_bytes)
-            == Some(id)
-    })
+/// Row layout of a table keyed by map pattern, recognised by content.
+struct PatternLayout {
+    name: &'static str,
+    row_size: usize,
+    rows: std::ops::RangeInclusive<usize>,
+    /// Row id must equal the pattern id (LotResultPlayAreaParam).
+    id_is_pattern: bool,
 }
 
-/// The two tables Seed to Map uses, recognised by content.
+const PATTERN_LAYOUTS: [PatternLayout; 3] = [
+    PatternLayout {
+        name: "LotResultPlayAreaParam",
+        row_size: PLAY_AREA_ROW,
+        rows: 300..=10_000,
+        id_is_pattern: true,
+    },
+    PatternLayout {
+        name: "LotResultMapPatternFlag",
+        row_size: 28,
+        rows: 1_000..=40_000,
+        id_is_pattern: false,
+    },
+    PatternLayout {
+        name: "LotResultSmallBaseAndSpot",
+        row_size: 24,
+        rows: 5_000..=60_000,
+        id_is_pattern: false,
+    },
+];
+
+/// The `patternId` column (+4) of every row, if the table looks like `layout`.
+fn pattern_column(
+    t: &ParamTable,
+    layout: &PatternLayout,
+    known: &dyn Fn(i32) -> bool,
+) -> Option<Vec<i32>> {
+    if t.row_size != layout.row_size || !layout.rows.contains(&t.ids.len()) {
+        return None;
+    }
+    let block = mem::read_vec(t.data, t.ids.len() * t.row_size)?;
+    let col: Vec<i32> = (0..t.ids.len())
+        .map(|i| {
+            let o = i * t.row_size + PLAY_AREA_PATTERN_ID;
+            block
+                .get(o..o + 4)
+                .and_then(|b| b.try_into().ok())
+                .map(i32::from_le_bytes)
+                .unwrap_or(i32::MIN)
+        })
+        .collect();
+    if !col.iter().all(|&p| known(p)) || col.windows(2).any(|w| w[0] > w[1]) {
+        return None;
+    }
+    if layout.id_is_pattern && col.iter().zip(&t.ids).any(|(p, id)| p != id) {
+        return None;
+    }
+    let distinct = col.iter().collect::<std::collections::BTreeSet<_>>().len();
+    (distinct >= 300).then_some(col)
+}
+
+pub struct PatternTable {
+    pub name: &'static str,
+    pub table: ParamTable,
+    /// Pattern id of each row.
+    pub patterns: Vec<i32>,
+}
+
+/// The tables Seed to Map uses, recognised by content.
 pub struct Tables {
     pub sets: ParamTable,
-    pub play_area: ParamTable,
+    /// Per-pattern tables; index = observer source id. Always contains LotResultPlayAreaParam.
+    pub patterns: Vec<PatternTable>,
 }
 
-pub fn find_tables(base: usize) -> Result<Tables, String> {
+pub fn find_tables(base: usize, known: &dyn Fn(i32) -> bool) -> Result<Tables, String> {
     let all = param_tables(base)?;
     let sets: Vec<_> = all
         .iter()
         .filter(|t| is_map_pattern_set(t))
         .cloned()
         .collect();
-    let pa: Vec<_> = all.iter().filter(|t| is_play_area(t)).cloned().collect();
-    match (sets.len(), pa.len()) {
-        (1, 1) => Ok(Tables { sets: sets[0].clone(), play_area: pa[0].clone() }),
-        (s, p) => Err(format!(
-            "expected exactly one MapPatternSet and one LotResultPlayAreaParam among {} tables, found {s} and {p}",
-            all.len()
-        )),
+    if sets.len() != 1 {
+        return Err(format!(
+            "expected exactly one MapPatternSet among {} tables, found {}",
+            all.len(),
+            sets.len()
+        ));
     }
+    let mut patterns = Vec::new();
+    for layout in &PATTERN_LAYOUTS {
+        let found: Vec<_> = all
+            .iter()
+            .filter_map(|t| pattern_column(t, layout, known).map(|c| (t.clone(), c)))
+            .collect();
+        match found.len() {
+            1 => {
+                let (table, col) = found.into_iter().next().ok_or("unreachable")?;
+                patterns.push(PatternTable {
+                    name: layout.name,
+                    table,
+                    patterns: col,
+                });
+            }
+            n if layout.id_is_pattern => {
+                return Err(format!(
+                    "expected exactly one {} among {} tables, found {n}",
+                    layout.name,
+                    all.len()
+                ))
+            }
+            _ => {}
+        }
+    }
+    Ok(Tables {
+        sets: sets[0].clone(),
+        patterns,
+    })
 }
 
 pub struct Adapter {
     pub base: usize,
     pub tables: Tables,
     /// Pattern ids read since the last drain (filled by the worker from observer events).
-    pub pending_reads: Vec<i32>,
+    pub pending_reads: Vec<(u8, i32)>,
 }
 
 impl Adapter {
@@ -321,7 +400,7 @@ impl Game for Adapter {
         })
     }
 
-    fn drain_pattern_reads(&mut self) -> Vec<i32> {
+    fn drain_pattern_reads(&mut self) -> Vec<(u8, i32)> {
         std::mem::take(&mut self.pending_reads)
     }
 }
@@ -353,7 +432,10 @@ mod tests {
         });
         let t = read_table(1, pa.as_ptr() as usize).unwrap();
         assert_eq!((t.ids.len(), t.row_size), (520, 40));
-        assert!(is_play_area(&t) && !is_map_pattern_set(&t));
+        let known = |p: i32| (0..320).contains(&p) || (1000..1200).contains(&p);
+        assert!(
+            pattern_column(&t, &PATTERN_LAYOUTS[0], &known).is_some() && !is_map_pattern_set(&t)
+        );
         assert_eq!(t.row_of(t.data + 40 * 3 + 5), Some((3, 5)));
         assert_eq!(t.row_of(t.data_end()), None);
 
@@ -366,16 +448,21 @@ mod tests {
             r[0xE..0x10].copy_from_slice(&s.chaos.to_le_bytes());
         });
         let t2 = read_table(2, ms.as_ptr() as usize).unwrap();
-        assert!(is_map_pattern_set(&t2) && !is_play_area(&t2));
+        assert!(
+            is_map_pattern_set(&t2) && pattern_column(&t2, &PATTERN_LAYOUTS[0], &known).is_none()
+        );
         assert_eq!(read_sets(&t2).unwrap(), rows);
 
         // A table with a broken pattern column is not taken for LotResultPlayAreaParam.
         let bad = build(&pids, PLAY_AREA_ROW, |id, r| {
             r[4..8].copy_from_slice(&(id + 1).to_le_bytes())
         });
-        assert!(!is_play_area(
-            &read_table(3, bad.as_ptr() as usize).unwrap()
-        ));
+        assert!(pattern_column(
+            &read_table(3, bad.as_ptr() as usize).unwrap(),
+            &PATTERN_LAYOUTS[0],
+            &known
+        )
+        .is_none());
         // Unsorted ids or a zero row count are rejected outright.
         assert!(read_table(4, build(&[5, 1], 40, |_, _| {}).as_ptr() as usize).is_none());
         assert!(read_table(5, vec![0u8; 0x100].as_ptr() as usize).is_none());

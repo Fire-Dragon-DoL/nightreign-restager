@@ -37,10 +37,35 @@ pub struct Decision {
     pub requested: Option<String>,
 }
 
+/// A source table that saw exactly one pattern identifies the map, provided every
+/// such source agrees. Sources that saw many patterns (bulk scans) carry no signal.
+fn decide(hits: &BTreeMap<u8, BTreeMap<i32, u32>>) -> Outcome {
+    let singles: std::collections::BTreeSet<i32> = hits
+        .values()
+        .filter(|m| m.len() == 1)
+        .flat_map(|m| m.keys().copied())
+        .collect();
+    if singles.len() == 1 {
+        return Outcome::Identified(*singles.iter().next().unwrap_or(&-1));
+    }
+    let mut all = BTreeMap::new();
+    for m in hits.values() {
+        for (&p, &n) in m {
+            *all.entry(p).or_insert(0) += n;
+        }
+    }
+    if all.is_empty() {
+        Outcome::NotObserved
+    } else {
+        Outcome::Ambiguous(all)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Session {
     stable: Option<Phase>,
-    hits: BTreeMap<i32, u32>,
+    /// Reads per source table: source -> pattern -> count.
+    hits: BTreeMap<u8, BTreeMap<i32, u32>>,
     entered_expedition_at: Option<u64>,
     decided: bool,
     requested_at_departure: Option<String>,
@@ -67,7 +92,7 @@ impl Session {
         &mut self,
         now_ms: u64,
         phase: Phase,
-        pattern_reads: &[i32],
+        pattern_reads: &[(u8, i32)],
         applied: Option<&str>,
     ) -> Option<Decision> {
         if phase == Phase::Roundtable && self.stable != Some(Phase::Roundtable) {
@@ -77,8 +102,8 @@ impl Session {
             self.decided = false;
         }
         if !self.decided {
-            for &p in pattern_reads {
-                *self.hits.entry(p).or_default() += 1;
+            for &(src, p) in pattern_reads {
+                *self.hits.entry(src).or_default().entry(p).or_default() += 1;
             }
         }
         match phase {
@@ -98,11 +123,7 @@ impl Session {
                     return None;
                 }
                 self.decided = true;
-                let outcome = match self.hits.len() {
-                    0 => Outcome::NotObserved,
-                    1 => Outcome::Identified(*self.hits.keys().next().unwrap_or(&-1)),
-                    _ => Outcome::Ambiguous(self.hits.clone()),
-                };
+                let outcome = decide(&self.hits);
                 Some(Decision {
                     outcome,
                     requested: self.requested_at_departure.clone(),
@@ -124,10 +145,13 @@ mod tests {
         assert!(s.may_mutate(NoPlayer));
         assert_eq!(s.tick(0, Roundtable, &[], Some("123")), None);
         assert!(s.may_mutate(Roundtable));
-        assert_eq!(s.tick(1000, Roundtable, &[123, 123], Some("123")), None);
-        assert_eq!(s.tick(2000, NoPlayer, &[123], Some("123")), None);
+        assert_eq!(
+            s.tick(1000, Roundtable, &[(0, 123), (0, 123)], Some("123")),
+            None
+        );
+        assert_eq!(s.tick(2000, NoPlayer, &[(0, 123)], Some("123")), None);
         assert!(!s.may_mutate(NoPlayer));
-        assert_eq!(s.tick(3000, Expedition, &[123], None), None);
+        assert_eq!(s.tick(3000, Expedition, &[(0, 123)], None), None);
         assert!(!s.may_mutate(Expedition));
         let d = s.tick(3000 + SETTLE_MS, Expedition, &[], None).unwrap();
         assert_eq!(
@@ -138,19 +162,19 @@ mod tests {
             }
         );
         // Only once per expedition, and later reads are ignored.
-        assert_eq!(s.tick(9_000_000, Expedition, &[5], None), None);
+        assert_eq!(s.tick(9_000_000, Expedition, &[(0, 5)], None), None);
     }
 
     #[test]
     fn next_departure_starts_clean() {
         let mut s = Session::new();
-        s.tick(0, Roundtable, &[7], None);
+        s.tick(0, Roundtable, &[(0, 7)], None);
         s.tick(1, Expedition, &[], None);
         s.tick(1 + SETTLE_MS, Expedition, &[], None).unwrap();
         // Back in the Roundtable; the input file was removed meanwhile.
         s.tick(100_000, NoPlayer, &[], None);
         s.tick(200_000, Roundtable, &[], None);
-        s.tick(200_001, Expedition, &[42], None);
+        s.tick(200_001, Expedition, &[(0, 42)], None);
         let d = s.tick(200_001 + SETTLE_MS, Expedition, &[], None).unwrap();
         assert_eq!(
             d,
@@ -164,7 +188,7 @@ mod tests {
     #[test]
     fn refuses_to_guess() {
         let mut s = Session::new();
-        s.tick(0, Roundtable, &[1, 2, 2], None);
+        s.tick(0, Roundtable, &[(0, 1), (0, 2), (0, 2)], None);
         s.tick(1, Expedition, &[], None);
         match s
             .tick(1 + SETTLE_MS, Expedition, &[], None)
@@ -176,6 +200,35 @@ mod tests {
             }
             o => panic!("{o:?}"),
         }
+    }
+
+    #[test]
+    fn single_pattern_source_wins_over_bulk_scans() {
+        let mut s = Session::new();
+        // Source 1 scans many patterns, source 2 reads only the drawn one.
+        s.tick(
+            0,
+            Roundtable,
+            &[(1, 1), (1, 2), (1, 3), (2, 2), (2, 2)],
+            None,
+        );
+        s.tick(1, Expedition, &[], None);
+        assert_eq!(
+            s.tick(1 + SETTLE_MS, Expedition, &[], None)
+                .unwrap()
+                .outcome,
+            Outcome::Identified(2)
+        );
+        // Two single-pattern sources that disagree are ambiguous.
+        let mut s = Session::new();
+        s.tick(0, Roundtable, &[(1, 5), (2, 6)], None);
+        s.tick(1, Expedition, &[], None);
+        assert!(matches!(
+            s.tick(1 + SETTLE_MS, Expedition, &[], None)
+                .unwrap()
+                .outcome,
+            Outcome::Ambiguous(_)
+        ));
     }
 
     #[test]
@@ -193,7 +246,7 @@ mod tests {
         s.tick(0, Roundtable, &[], Some("010"));
         // Matchmaking cancelled: still Roundtable, the request changed.
         s.tick(10, Roundtable, &[], Some("011"));
-        s.tick(20, Expedition, &[11], None);
+        s.tick(20, Expedition, &[(0, 11)], None);
         let d = s.tick(20 + SETTLE_MS, Expedition, &[], None).unwrap();
         assert_eq!(d.requested.as_deref(), Some("011"));
     }

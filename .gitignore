@@ -3,3 +3,4 @@
 *.log
 next_seed.json
 last_seed.json
+code_dumps/

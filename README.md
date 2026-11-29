@@ -7,7 +7,7 @@ A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
 IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-finder.com/), for example `000`, `042` or `1105`.
 
-> **Status: 0.1.0, untested in the live game.** Each step has a unit test, but nobody has run the mod in a real session yet. The log tells you whether the requested map was the one you got. See [What is known and what is not](#what-is-known-and-what-is-not).
+> **Status: 0.2.0, experimental.** The first live test (0.1.0) confirmed that the map draw reads these values at departure, and that the Deep of Night picks the Nightlord before the map. Recording through `LotResultPlayAreaParam` did not work; 0.2.0 also watches `LotResultMapPatternFlag` and `LotResultSmallBaseAndSpot`. Each step has a unit test, but nobody has run the mod in a real session yet. The log tells you whether the requested map was the one you got. See [What is known and what is not](#what-is-known-and-what-is-not).
 
 ## Install
 
@@ -58,7 +58,7 @@ When a valid request is present and you are in the Roundtable Hold, the mod edit
 
 It restores the original values as soon as the request is removed or changed, but only between expeditions. It never patches code, never writes `regulation.bin`, and does not touch nighter's depth.
 
-To record the actual map, it puts guard pages over `LotResultPlayAreaParam`, which has one row per pattern. When the game reads a row while building the expedition, the mod notes which one. It also logs the reading code's address, registers and code bytes. That is the evidence needed to replace this approach with a direct hook if it turns out to be necessary.
+To record the actual map, it puts guard pages over the per-pattern tables (`LotResultPlayAreaParam`, `LotResultMapPatternFlag`, `LotResultSmallBaseAndSpot`). A table in which the game read exactly one pattern identifies the map; tables it scans in bulk are ignored. When the game reads a row while building the expedition, the mod notes which one. It also logs the reading code's address, registers and code bytes. That is the evidence needed to replace this approach with a direct hook if it turns out to be necessary.
 
 Safety rules:
 
@@ -71,7 +71,7 @@ Safety rules:
 ## Known limitations
 
 * **Patterns 001–019 (Gladius, normal map) and 1001–1004 (Gladius, DLC normal map)** belong to the first row of their numbering group, so there is no earlier row to absorb the offset. For these the mod forces the right Nightlord and terrain row, but the game still picks 1 of 20 (or 1 of 5) maps within it. The log says so when you request one.
-* Deep of Night picks the Nightlord before the map. It is not yet known whether the boosted weight also steers that choice. If it does not, a request matches only when the game happens to pick the right Nightlord, and the log shows `DOES NOT MATCH`.
+* **Deep of Night picks the Nightlord before the map** (confirmed in the first live test: only that Nightlord's rows were read). The request matches only if the game picks the ID's Nightlord. In regular expeditions you choose the Nightlord yourself.
 * Things the website does not encode stay random as usual: the first circle, scarabs, Cataclysm camps, merchants, loot and event timing.
 * Only exe 1.3.3.0 is supported. Game updates need new verification.
 
@@ -81,9 +81,10 @@ Safety rules:
 | --- | --- |
 | Website ID = game `patternId`. The prefix-sum numbering, Nightlord and terrain agree for all 520 maps. | Verified offline against game param dumps (`tools/gen_catalogue.py`) |
 | Param repository at `exe+0x3C28880`, `WorldChrMan` at `exe+0x3C0F0A8`, team type at `+0x74` (exe 1.3.3.0) | Documented by the nightclash project from live sessions; this mod validates them before use |
-| The game reads `MapPatternSet` weights and counts at draw time, so in-memory edits take effect | **Untested.** It is the main assumption, and the log answers it |
+| The game reads `MapPatternSet` weights and counts at draw time | **Observed live** (0.1.0 log: weighted draw at exe+0x6b3c8a uses `chaosMatchWeight` in Deep of Night) |
+| The edited values produce the requested map | **Untested** |
 | The guest follows the host's map | **Untested** |
-| Recording via guard pages | **Untested.** If the game reads several patterns, the mod reports "ambiguous" rather than guessing |
+| Recording via guard pages | `LotResultPlayAreaParam` is **not** read at departure (0.1.0). Other tables untested |
 
 ## Build
 
