@@ -126,8 +126,19 @@ fn describe_capture(c: &guard::Capture, base: usize, end: usize, t: &game::Table
         .map(|(n, v)| format!("{n}={}", rel(v)))
         .collect();
     let stack: Vec<String> = c.stack.iter().map(|&v| rel(v)).collect();
+    let frames: Vec<String> = c
+        .frames
+        .iter()
+        .take_while(|&&v| v != 0)
+        .map(|&v| rel(v))
+        .collect();
+    let frames = if frames.is_empty() {
+        String::new()
+    } else {
+        format!("\n  call chain (unwound): {}", frames.join(" <- "))
+    };
     format!(
-        "reader at exe+{:#x} read {what}\n  regs: {}\n  code[rip-{}..rip+{}]: {}\n  stack: {}",
+        "reader at exe+{:#x} read {what}{frames}\n  regs: {}\n  code[rip-{}..rip+{}]: {}\n  stack: {}",
         c.rip - base,
         regs.join(" "),
         guard::CODE_BEFORE,
@@ -147,6 +158,12 @@ const MAX_DUMPS: usize = 160;
 /// Files are `code_dumps/exe_<rva>.bin`, each DUMP_SPAN bytes starting at that RVA.
 fn dump_code(c: &guard::Capture, base: usize, end: usize, dir: &Path, done: &mut Vec<usize>) {
     let mut targets = vec![c.rip];
+    targets.extend(
+        c.frames
+            .iter()
+            .map(|&v| v as usize)
+            .filter(|&v| v >= base && v < end),
+    );
     targets.extend(
         c.stack
             .iter()

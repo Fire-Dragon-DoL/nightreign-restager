@@ -8,7 +8,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use windows_sys::Win32::Foundation::{STATUS_GUARD_PAGE_VIOLATION, STATUS_SINGLE_STEP};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, RtlLookupFunctionEntry, RtlVirtualUnwind, CONTEXT,
+    EXCEPTION_POINTERS,
 };
 use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_GUARD};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -57,7 +58,13 @@ pub struct Capture {
     pub regs: [u64; 16],
     pub code: [u8; CODE_BEFORE + CODE_AFTER],
     pub stack: [u64; STACK_WORDS],
+    /// Return addresses found by unwinding (only for readers inside UNWIND_RANGE).
+    pub frames: [u64; FRAMES],
 }
+
+pub const FRAMES: usize = 16;
+/// Unwind the call stack only for reads made by the map draw (exe 1.3.3.0 RVAs).
+const UNWIND_RANGE: (usize, usize) = (0x6b2aa0, 0x6b4d00);
 
 /// Unique-RIP captures. A slot is claimed with CAP_STATE 0 -> 1, filled, then set to 2.
 static CAP_STATE: [AtomicU32; CAPTURES] = [const { AtomicU32::new(0) }; CAPTURES];
@@ -69,6 +76,7 @@ static mut CAP_DATA: [Capture; CAPTURES] = [const {
         regs: [0; 16],
         code: [0; CODE_BEFORE + CODE_AFTER],
         stack: [0; STACK_WORDS],
+        frames: [0; FRAMES],
     }
 }; CAPTURES];
 
@@ -179,8 +187,49 @@ unsafe fn capture(
             let words =
                 std::slice::from_raw_parts_mut(slot.stack.as_mut_ptr() as *mut u8, STACK_WORDS * 8);
             let _ = super::mem::read_into(ctx.Rsp as usize, words);
+            if rip >= base + UNWIND_RANGE.0 && rip < base + UNWIND_RANGE.1 {
+                unwind(ctx, base, end, &mut slot.frames);
+            }
             CAP_STATE[i].store(2, Release);
             return;
+        }
+    }
+}
+
+/// Walk the stack with the image's unwind data. Stops at the first frame outside
+/// the game image or with an implausible stack pointer.
+unsafe fn unwind(ctx: &CONTEXT, base: usize, end: usize, out: &mut [u64; FRAMES]) {
+    let mut c: CONTEXT = *ctx;
+    let stack_lo = ctx.Rsp;
+    let stack_hi = ctx.Rsp + 0x10_0000;
+    for slot in out.iter_mut() {
+        let pc = c.Rip;
+        if (pc as usize) < base || (pc as usize) >= end || c.Rsp < stack_lo || c.Rsp > stack_hi {
+            break;
+        }
+        *slot = pc;
+        let mut img = 0u64;
+        let f = RtlLookupFunctionEntry(pc, &mut img, std::ptr::null_mut());
+        if f.is_null() {
+            let mut ra = [0u8; 8];
+            if !super::mem::read_into(c.Rsp as usize, &mut ra) {
+                break;
+            }
+            c.Rip = u64::from_le_bytes(ra);
+            c.Rsp += 8;
+        } else {
+            let mut hd = std::ptr::null_mut();
+            let mut est = 0u64;
+            RtlVirtualUnwind(
+                0,
+                img,
+                pc,
+                f,
+                &mut c,
+                &mut hd,
+                &mut est,
+                std::ptr::null_mut(),
+            );
         }
     }
 }

@@ -1,4 +1,4 @@
-Seed to Map 0.6.0 (experimental test build)
+Seed to Map 0.7.0 (experimental test build)
 ===========================================
 
 Pick a Deep of Night map by its nightreign-seed-finder.com ID, and record which
@@ -27,12 +27,13 @@ USE
 
   Edits made during an expedition apply to the next departure.
 
-KNOWN IN 0.6
+KNOWN IN 0.7
   Regular expeditions: choose the Nightlord the website lists for the ID; the
   mod forces the terrain and the exact map.
   Deep of Night: the requested map is used, but the Nightlord is still the one
   the game rolled (it is chosen before the map). 0.6 logs where the game keeps
-  that choice so the next version can force it.
+  that choice (0.7 unwinds the call chain of the map draw) so the next
+  version can force it.
   last_seed.json is written only when the map is certain (always for a matched
   request; for random maps only if the drawn row has a single map).
 
