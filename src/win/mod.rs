@@ -1,5 +1,6 @@
 //! Windows entry point and worker thread.
 
+mod events;
 mod game;
 mod guard;
 mod hwbp;
@@ -309,6 +310,9 @@ const RVA_DRAW_FIRST_READ: usize = 0x6b2ccf;
 /// vtable of the expedition settings object that holds the rolled Nightlord (1.3.3.0).
 const RVA_SETTINGS_VTABLE: usize = 0x2c75d20;
 const NIGHTLORD_OFFSET: usize = 0x17c;
+/// 0.11 diagnostic: watch the Nightlord writes without changing anything, to tell
+/// whether the 0.9/0.10 crashes come from the watch itself or from the correction.
+const RECORD_ONLY: bool = true;
 
 #[derive(Default)]
 struct NightlordForcer {
@@ -454,7 +458,7 @@ impl NightlordForcer {
                     self.last_refresh = now_ms();
                 }
                 // Before the roll, keep the value right for the selection screen too.
-                if let Some(&o) = self.objs.first().filter(|_| self.confirmed) {
+                if let Some(&o) = self.objs.first().filter(|_| self.confirmed && !RECORD_ONLY) {
                     if let (Some(w), Some(v)) = (want, mem::read::<u8>(o + NIGHTLORD_OFFSET)) {
                         if v != w && mem::write::<u8>(o + NIGHTLORD_OFFSET, w) {
                             log(&format!("nightlord: field was {v}, set to {w}"));
@@ -532,6 +536,7 @@ fn run() {
     if let Ok(mut g) = LOG.lock() {
         *g = Some(dir.join(LOG_FILE));
     }
+    events::open(&dir.join("seed_to_map_events.log"));
     log(&format!(
         "Seed to Map {} starting; files live in {}",
         crate::VERSION,

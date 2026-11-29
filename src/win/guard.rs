@@ -163,6 +163,15 @@ fn pending_slot(tid: u32, claim: bool) -> Option<usize> {
 /// # Safety
 /// `ctx` must be the current thread's exception context.
 pub unsafe fn record_hit(ctx: &CONTEXT, addr: usize, kind: u8) {
+    super::events::line(
+        "nightlord write",
+        0,
+        ctx.Rip,
+        addr as u64,
+        ctx.Rsp,
+        IMAGE[0].load(Relaxed) as u64,
+        IMAGE[1].load(Relaxed) as u64,
+    );
     capture(ctx.Rip as usize, addr, ctx, kind);
 }
 
@@ -260,6 +269,23 @@ unsafe fn unwind(
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     let rec = &*(*info).ExceptionRecord;
     let ctx = &mut *(*info).ContextRecord;
+    let code = rec.ExceptionCode as u32;
+    if code != STATUS_GUARD_PAGE_VIOLATION as u32 && code != STATUS_SINGLE_STEP as u32 {
+        // Anything else (access violations, fast-fail, C++ throws...) is noted so the
+        // last lines before a crash survive; the game's own handlers still run.
+        if code & 0xC000_0000 == 0xC000_0000 || code == 0x8000_0003 {
+            super::events::line(
+                "exception",
+                code,
+                ctx.Rip,
+                rec.ExceptionInformation[1] as u64,
+                ctx.Rsp,
+                IMAGE[0].load(Relaxed) as u64,
+                IMAGE[1].load(Relaxed) as u64,
+            );
+        }
+        return CONTINUE_SEARCH;
+    }
     if rec.ExceptionCode == STATUS_GUARD_PAGE_VIOLATION {
         let addr = rec.ExceptionInformation[1];
         let Some(pi) = page_index(addr) else {
