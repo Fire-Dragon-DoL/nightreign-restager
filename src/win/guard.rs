@@ -177,12 +177,21 @@ unsafe fn capture(
     if rip < base + CODE_BEFORE || rip + CODE_AFTER > end {
         return;
     }
+    // Writes go through one shared setter: tell its callers apart by the return
+    // address on top of the stack, so each caller is captured (and dumped) once.
+    let mut key = rip;
+    if kind == 2 {
+        let mut ra = [0u8; 8];
+        if super::mem::read_into(ctx.Rsp as usize, &mut ra) {
+            key ^= (u64::from_le_bytes(ra) as usize).rotate_left(1) | 1;
+        }
+    }
     for i in 0..CAPTURES {
         let r = CAP_RIP[i].load(Acquire);
-        if r == rip {
+        if r == key {
             return;
         }
-        if r == 0 && CAP_RIP[i].compare_exchange(0, rip, AcqRel, Acquire).is_ok() {
+        if r == 0 && CAP_RIP[i].compare_exchange(0, key, AcqRel, Acquire).is_ok() {
             if CAP_STATE[i]
                 .compare_exchange(0, 1, AcqRel, Acquire)
                 .is_err()
