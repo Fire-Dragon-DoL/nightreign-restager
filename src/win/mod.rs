@@ -159,7 +159,11 @@ fn describe_capture(c: &guard::Capture, base: usize, end: usize, t: &game::Table
 /// Research aids (code dumps, game-object diffs, the guard-page read observer). Off in
 /// normal builds: the drawn map is read from the game's own field, and the observer
 /// slows match start because the game reads the watched tables thousands of times.
-const DIAGNOSTICS: bool = false;
+static DIAGNOSTICS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn diagnostics() -> bool {
+    DIAGNOSTICS_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 const DUMP_DIR: &str = "code_dumps";
 /// Observer source id for "the draw picked a row with a single listed map".
@@ -539,10 +543,20 @@ fn game_nightlord(adapter: &mut game::Adapter, set: Option<i32>) -> Option<u8> {
 
 fn run() {
     let Some(dir) = dll_dir() else { return };
-    if let Ok(mut g) = LOG.lock() {
-        *g = Some(dir.join(LOG_FILE));
+    let ini = dir.join(crate::config::FILE_NAME);
+    if !ini.exists() {
+        let _ = fs::write(&ini, crate::config::DEFAULT_FILE);
     }
-    events::open(&dir.join("restager_events.log"));
+    let cfg = crate::config::Config::load(&ini);
+    DIAGNOSTICS_ON.store(cfg.code_dumps, std::sync::atomic::Ordering::Relaxed);
+    if cfg.log {
+        if let Ok(mut g) = LOG.lock() {
+            *g = Some(dir.join(LOG_FILE));
+        }
+    }
+    if cfg.events_log {
+        events::open(&dir.join("restager_events.log"));
+    }
     log(&format!(
         "Restager {} starting; files live in {}",
         crate::VERSION,
@@ -621,7 +635,7 @@ fn run() {
     // Arm only once the Roundtable is reached: at the title screen the game reads every
     // pattern once to build a cache, which would trip the rate limit.
     let mut observer_ready = false;
-    if DIAGNOSTICS {
+    if diagnostics() {
         dump_fixed(base, end, &dir.join(DUMP_DIR));
     }
 
@@ -676,7 +690,7 @@ fn run() {
         // The draw reads +0x8..+0xc of the row it picked. If the map cache lists a
         // single map for that row (always true while an override is pinned), that is
         // the expedition's map.
-        if !picked.is_empty() && DIAGNOSTICS {
+        if !picked.is_empty() && diagnostics() {
             watch.dump(base, "map draw");
         }
         for row in picked.drain(..) {
@@ -759,7 +773,7 @@ fn run() {
         }
         for c in guard::take_captures(&mut seen) {
             log(&describe_capture(c, base, end, &adapter.tables));
-            if DIAGNOSTICS {
+            if diagnostics() {
                 dump_code(c, base, end, &dump_dir, &mut dumped);
             }
             forcer.learn(c, base);
@@ -775,15 +789,15 @@ fn run() {
             window_base = guard::total_hits();
         }
         let phase = crate::controller::Game::phase(&mut adapter);
-        if DIAGNOSTICS {
+        if diagnostics() {
             watch.tick(base, phase);
         }
         if last_phase != Some(phase) {
             log(&format!("phase: {phase:?}"));
-            if DIAGNOSTICS {
+            if diagnostics() {
                 watch.dump(base, &format!("entering {phase:?}"));
             }
-            if phase == crate::session::Phase::Roundtable && DIAGNOSTICS {
+            if phase == crate::session::Phase::Roundtable && diagnostics() {
                 if !observer_ready {
                     observer_ready = true;
                     ctl.report_coverage(&mut adapter);

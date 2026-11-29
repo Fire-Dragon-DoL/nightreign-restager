@@ -35,7 +35,7 @@ echo "== packaging"
 out=dist/Restager
 rm -rf "$out" && mkdir -p "$out"
 cp "$dll" "$out/Restager.dll"
-cp package/next_seed.example.json package/README.txt package/Restager.me3.example "$out/"
+cp package/next_seed.example.json package/README.txt package/Restager.me3.example package/Restager.ini "$out/"
 zip_path="dist/Restager-$version.zip"
 rm -f "$zip_path"
 python3 - "$zip_path" <<'PY'

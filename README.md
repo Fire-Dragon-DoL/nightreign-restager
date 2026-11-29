@@ -22,7 +22,7 @@ Requirements: nightreign.exe **1.3.3.0** (PC App 1.03.3) launched through [Mod E
    path = 'Restager/Restager.dll'
    optional = true
    ```
-4. Launch as usual. `Restager/restager.log` appears within a few seconds.
+4. Launch as usual. Logging is off by default; enable it in `Restager/Restager.ini` (`log`, `events_log`, `code_dumps`).
 
 All files live **in the same folder as `Restager.dll`**, whatever the game's working directory is:
 
