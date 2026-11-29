@@ -39,7 +39,7 @@ pub fn open(path: &std::path::Path) {
 }
 
 struct Buf {
-    b: [u8; 512],
+    b: [u8; 1024],
     n: usize,
 }
 
@@ -77,7 +77,7 @@ pub fn line(what: &str, code: u32, rip: u64, addr: u64, rsp: u64, base: u64, end
     if h == 0 || COUNT.fetch_add(1, Relaxed) >= MAX_LINES {
         return;
     }
-    let mut b = Buf { b: [0; 512], n: 0 };
+    let mut b = Buf { b: [0; 1024], n: 0 };
     // SAFETY: plain query functions.
     let (t, tid) = unsafe { (GetTickCount64(), GetCurrentThreadId()) };
     b.s("t=").x(t).s(" tid=").x(tid as u64).s(" ").s(what);
@@ -86,6 +86,10 @@ pub fn line(what: &str, code: u32, rip: u64, addr: u64, rsp: u64, base: u64, end
         b.s(" (exe+").x(rip - base).s(")");
     }
     b.s(" addr=").x(addr).s(" rsp=").x(rsp).s("\r\n");
+    write(h, &b);
+}
+
+fn write(h: isize, b: &Buf) {
     let mut put = 0u32;
     // SAFETY: the handle was opened for writing; the buffer is a local.
     unsafe {
@@ -97,4 +101,57 @@ pub fn line(what: &str, code: u32, rip: u64, addr: u64, rsp: u64, base: u64, end
             std::ptr::null_mut(),
         )
     };
+}
+
+/// A Nightlord write caught by a breakpoint: the value the game wrote, whether it was
+/// replaced, and the game return addresses found on the stack (the callers).
+///
+/// # Safety
+/// `ctx` must be the current thread's exception context.
+pub unsafe fn hit(
+    ctx: &windows_sys::Win32::System::Diagnostics::Debug::CONTEXT,
+    addr: usize,
+    value: u8,
+    fixed: bool,
+) {
+    let h = FILE.load(Acquire);
+    if h == 0 || COUNT.fetch_add(1, Relaxed) >= MAX_LINES {
+        return;
+    }
+    let (base, end) = super::guard::image();
+    let mut b = Buf { b: [0; 1024], n: 0 };
+    let (t, tid) = (GetTickCount64(), GetCurrentThreadId());
+    b.s("t=")
+        .x(t)
+        .s(" tid=")
+        .x(tid as u64)
+        .s(" nightlord write value=")
+        .x(value as u64);
+    b.s(if fixed { " REPLACED" } else { " kept" });
+    b.s(" rip=").x(ctx.Rip);
+    if ctx.Rip >= base && ctx.Rip < end {
+        b.s(" (exe+").x(ctx.Rip - base).s(")");
+    }
+    b.s(" addr=")
+        .x(addr as u64)
+        .s(" dl=")
+        .x(ctx.Rdx & 0xff)
+        .s(" r8b=")
+        .x(ctx.R8 & 0xff);
+    b.s(" callers:");
+    let top: u64;
+    std::arch::asm!("mov {}, gs:[0x8]", out(reg) top, options(nostack, readonly, preserves_flags));
+    let mut words = [0u64; 96];
+    let avail = (top.saturating_sub(ctx.Rsp) as usize).min(words.len() * 8) & !7;
+    let bytes = std::slice::from_raw_parts_mut(words.as_mut_ptr() as *mut u8, avail);
+    let _ = super::mem::read_into(ctx.Rsp as usize, bytes);
+    let mut shown = 0;
+    for (k, &w) in words[..avail / 8].iter().enumerate() {
+        if w >= base && w < end && shown < 24 {
+            b.s(" [").x(k as u64 * 8).s("]exe+").x(w - base);
+            shown += 1;
+        }
+    }
+    b.s("\r\n");
+    write(h, &b);
 }

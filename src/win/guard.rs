@@ -163,15 +163,7 @@ fn pending_slot(tid: u32, claim: bool) -> Option<usize> {
 /// # Safety
 /// `ctx` must be the current thread's exception context.
 pub unsafe fn record_hit(ctx: &CONTEXT, addr: usize, kind: u8) {
-    super::events::line(
-        "nightlord write",
-        0,
-        ctx.Rip,
-        addr as u64,
-        ctx.Rsp,
-        IMAGE[0].load(Relaxed) as u64,
-        IMAGE[1].load(Relaxed) as u64,
-    );
+    let _ = addr;
     capture(ctx.Rip as usize, addr, ctx, kind);
 }
 
@@ -397,6 +389,10 @@ pub fn arm(
     }
     rearm();
     Ok(pages.len())
+}
+
+pub fn image() -> (u64, u64) {
+    (IMAGE[0].load(Relaxed) as u64, IMAGE[1].load(Relaxed) as u64)
 }
 
 pub fn install() -> Result<(), String> {

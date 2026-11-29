@@ -60,8 +60,11 @@ pub unsafe fn on_single_step(ctx: &mut CONTEXT) -> bool {
         }
         ours = true;
         HITS[i].fetch_add(1, Relaxed);
+        let mut cur = [0xEEu8; 1];
+        let _ = super::mem::read_into(addr, &mut cur);
+        let fixed = fix(i);
+        super::events::hit(ctx, addr, cur[0], fixed);
         super::guard::record_hit(ctx, addr, 2);
-        fix(i);
     }
     if ours {
         ctx.Dr6 &= !0xF;
@@ -83,7 +86,9 @@ fn fix(i: usize) -> bool {
         return false;
     }
     let mut cur = [0u8; 1];
-    if !super::mem::read_into(addr, &mut cur) || cur[0] as u32 == want {
+    // Only a real roll (a Nightlord index) is replaced. 0xff is the game resetting the
+    // field to "not rolled yet"; turning that into a value makes the game skip work.
+    if !super::mem::read_into(addr, &mut cur) || cur[0] as u32 == want || cur[0] > 9 {
         return false;
     }
     // SAFETY: the byte lies in a live object identified by its vtable just above;
