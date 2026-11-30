@@ -326,11 +326,12 @@ const NIGHTLORD_OFFSET: usize = 0x17c;
 /// * the Nightlord roll (exe+0xe7ddb0) after both of its pick paths have stored the
 ///   Nightlord and the Everdark flag through its result pointers (`mov rdx,[rbp-0x20]`);
 /// * the exits of the two Deep of Night modifier rolls (`movzx eax,r12b`): exe+0xe73190
-///   (result passed to settings vtable+0x1b0) and exe+0xe72f80 (vtable+0x1c0).
+///   (result passed to settings vtable+0x1b0: 0 nothing hidden, 1 map hidden,
+///   2 Nightlord hidden) and exe+0xe72f80 (vtable+0x1c0; meaning unknown, only logged).
 const ROLL_STORES: [(usize, [u8; 4], hwbp::Exec); 3] = [
     (0xe7e118, [0x48, 0x8b, 0x55, 0xe0], hwbp::Exec::RollOut),
-    (0xe7336e, [0x41, 0x0f, 0xb6, 0xc4], hwbp::Exec::HiddenMap),
-    (0xe7315e, [0x41, 0x0f, 0xb6, 0xc4], hwbp::Exec::HiddenNightlord),
+    (0xe7336e, [0x41, 0x0f, 0xb6, 0xc4], hwbp::Exec::Concealment),
+    (0xe7315e, [0x41, 0x0f, 0xb6, 0xc4], hwbp::Exec::SecondModifier),
 ];
 /// Watch the Nightlord writes without correcting them (diagnostic switch).
 const RECORD_ONLY: bool = false;
@@ -358,19 +359,21 @@ struct NightlordForcer {
 /// Turn the final roll values into the options written to last_seed.json. Values
 /// other than 0/1 (and Everdark for Nightlords without one) are left out.
 fn rolled_options(v: [Option<u8>; 4]) -> crate::request::Options {
-    let b = |x: Option<u8>, on: u32| match x {
+    let b = |x: Option<u8>| match x {
         Some(0) => Some(false),
-        Some(n) if n as u32 == on => Some(true),
+        Some(1) => Some(true),
         _ => None,
     };
     let everdark = match v[0] {
-        Some(n) if n <= 9 && n != 7 && n != 9 => b(v[1], 1),
+        Some(n) if n <= 9 && n != 7 && n != 9 => b(v[1]),
         _ => None,
     };
+    // One concealment result covers both: 0 none, 1 map hidden, 2 Nightlord hidden.
+    let conceal = v[2].map(u32::from).filter(|&c| c <= hwbp::CONCEAL_LORD);
     crate::request::Options {
         everdark,
-        hidden_map: b(v[2], hwbp::HIDDEN_MAP_ON),
-        hidden_nightlord: b(v[3], hwbp::HIDDEN_LORD_ON),
+        hidden_map: conceal.map(|c| c == hwbp::CONCEAL_MAP),
+        hidden_nightlord: conceal.map(|c| c == hwbp::CONCEAL_LORD),
     }
 }
 
@@ -565,7 +568,7 @@ impl NightlordForcer {
         let now = (st.hits.to_vec(), st.fixes, st.roll_fixes + (st.option_fixes << 32));
         if now != self.stats {
             log(&format!(
-                "nightlord: breakpoint hits per slot {:?}, rolls changed {} time(s), options changed {} time(s), field corrected {} time(s) (last value replaced {:?}); game rolled nightlord {:?}, everdark {:?}, hidden map {:?}, hidden nightlord {:?}",
+                "nightlord: breakpoint hits per slot {:?}, rolls changed {} time(s), options changed {} time(s), field corrected {} time(s) (last value replaced {:?}); game rolled nightlord {:?}, everdark {:?}, concealment {:?}, second modifier {:?}",
                 st.hits, st.roll_fixes, st.option_fixes, st.fixes, st.last,
                 st.rolled[0], st.rolled[1], st.rolled[2], st.rolled[3]
             ));

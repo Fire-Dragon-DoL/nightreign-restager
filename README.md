@@ -51,6 +51,7 @@ All files live **in the same folder as `Restager.dll`**, whatever the game's wor
   * `everdark`: fight the Everdark version of the Nightlord, or the normal one. Ignored for Heolstor (Night Aspect) and Straghess (Dreglord), which have no Everdark version.
   * `hiddenMap`: hide the points of interest on the map, or show them.
   * `hiddenNightlord`: hide the Nightlord until the final day, or show it.
+  * The game hides the map or the Nightlord, never both, so `hiddenMap` and `hiddenNightlord` cannot both be `true`.
   * Anything other than `true`, `false` or `null` makes the whole file invalid (see the log).
 * Changes made during an expedition apply to the next departure. The current expedition is never touched.
 * In Deep of Night, `last_seed.json` also records `everdark`, `hiddenMap` and `hiddenNightlord` as the expedition used them, so copying it to `next_seed.json` replays the whole setup. Everdark is left out for Night Aspect and Dreglord.

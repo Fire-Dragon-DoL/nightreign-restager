@@ -24,6 +24,7 @@ pub enum Rejection {
     UnknownId(String),
     NotABool(&'static str),
     DuplicateOption(&'static str),
+    BothHidden,
 }
 
 /// Optional choices next to the map. `None`: the game decides.
@@ -78,6 +79,10 @@ impl fmt::Display for Rejection {
             Rejection::UnknownId(id) => write!(f, "\"{id}\" is not a known seed finder ID"),
             Rejection::NotABool(k) => write!(f, "\"{k}\" must be true, false or null"),
             Rejection::DuplicateOption(k) => write!(f, "\"{k}\" appears more than once"),
+            Rejection::BothHidden => write!(
+                f,
+                "hiddenMap and hiddenNightlord cannot both be true (the game hides one or the other)"
+            ),
         }
     }
 }
@@ -176,6 +181,9 @@ pub fn parse(bytes: &[u8], known: impl Fn(&str) -> bool) -> Result<Request, Reje
             Opt::Duplicate => return Err(Rejection::DuplicateOption(OPTION_KEYS[i])),
         };
     }
+    if vals[1] == Some(true) && vals[2] == Some(true) {
+        return Err(Rejection::BothHidden);
+    }
     Ok(Request {
         id,
         options: Options {
@@ -242,6 +250,10 @@ mod tests {
         assert_eq!(
             o(r#"{"everdark":true}"#),
             Err(Rejection::MissingKey)
+        );
+        assert_eq!(
+            o(r#"{"seedFinderID":"000","hiddenMap":true,"hiddenNightlord":true}"#),
+            Err(Rejection::BothHidden)
         );
     }
 

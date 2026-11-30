@@ -27,6 +27,7 @@ USE
                      (ignored for Night Aspect and Dreglord)
     hiddenMap        hide the points of interest on the map
     hiddenNightlord  hide the Nightlord until the final day
+                     (the game hides one or the other: not both true)
   Only the host needs the mod in co-op.
 
   After each expedition starts (about 45 seconds in), Restager\last_seed.json

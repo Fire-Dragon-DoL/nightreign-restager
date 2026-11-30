@@ -39,9 +39,9 @@ const EXEC_ROLL_OUT: u32 = 1;
 const EXEC_HIDDEN_MAP: u32 = 2;
 const EXEC_HIDDEN_LORD: u32 = 3;
 
-/// Roll result values that mean "hidden".
-pub const HIDDEN_MAP_ON: u32 = 1;
-pub const HIDDEN_LORD_ON: u32 = 2;
+/// Concealment roll results that hide the map's points of interest / the Nightlord.
+pub const CONCEAL_MAP: u32 = 1;
+pub const CONCEAL_LORD: u32 = 2;
 
 static WANT_EVERDARK: AtomicU32 = AtomicU32::new(NONE);
 static WANT_HIDDEN_MAP: AtomicU32 = AtomicU32::new(NONE);
@@ -98,8 +98,8 @@ pub unsafe fn on_single_step(ctx: &mut CONTEXT) -> bool {
             }
             let (what, cur, fixed) = match kind {
                 EXEC_ROLL_OUT => fix_roll_out(ctx),
-                EXEC_HIDDEN_MAP => fix_r12(ctx, &WANT_HIDDEN_MAP, 2, "hidden map roll"),
-                _ => fix_r12(ctx, &WANT_HIDDEN_LORD, 3, "hidden nightlord roll"),
+                EXEC_HIDDEN_MAP => fix_r12(ctx, true, 2, "concealment roll"),
+                _ => fix_r12(ctx, false, 3, "second modifier roll (recorded only)"),
             };
             super::events::hit(ctx, what, addr, cur, fixed);
             super::guard::record_hit(ctx, addr, 2);
@@ -162,7 +162,7 @@ unsafe fn fix_roll_out(ctx: &CONTEXT) -> (&'static str, u8, bool) {
 /// called from the expedition setup (return address in the game's setup code).
 unsafe fn fix_r12(
     ctx: &mut CONTEXT,
-    want: &AtomicU32,
+    change: bool,
     slot: usize,
     label: &'static str,
 ) -> (&'static str, u8, bool) {
@@ -175,8 +175,8 @@ unsafe fn fix_r12(
     if !from_setup {
         return ("modifier roll from elsewhere (kept)", cur, false);
     }
-    let w = want.load(Relaxed);
-    if w >= NONE || cur as u32 == w {
+    let w = if change { concealment(cur as u32) } else { cur as u32 };
+    if cur as u32 == w {
         FINAL[slot].store(cur as u32, Relaxed);
         return (label, cur, false);
     }
@@ -184,6 +184,22 @@ unsafe fn fix_r12(
     ctx.R12 = (ctx.R12 & !0xff) | w as u64;
     OPTION_FIXES.fetch_add(1, Relaxed);
     (label, cur, true)
+}
+
+/// The concealment roll (exe+0xe73190) gives one of three results: 0 nothing hidden,
+/// 1 the map's points of interest hidden, 2 the Nightlord hidden. Work out the result
+/// for the requested options from what the game rolled.
+fn concealment(cur: u32) -> u32 {
+    let map = WANT_HIDDEN_MAP.load(Relaxed);
+    let lord = WANT_HIDDEN_LORD.load(Relaxed);
+    match (map, lord) {
+        (1, _) => CONCEAL_MAP,
+        (_, 1) => CONCEAL_LORD,
+        (0, 0) => 0,
+        (0, _) if cur == CONCEAL_MAP => 0,
+        (_, 0) if cur == CONCEAL_LORD => 0,
+        _ => cur,
+    }
 }
 
 /// Expedition setup code that calls the modifier rolls (exe 1.3.3.0).
@@ -220,8 +236,8 @@ fn fix(i: usize) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub enum Exec {
     RollOut,
-    HiddenMap,
-    HiddenNightlord,
+    Concealment,
+    SecondModifier,
 }
 
 /// Execute breakpoints on `rolls` (instruction address, register holding the rolled
@@ -242,8 +258,8 @@ pub fn watch(
             KIND[i].store(
                 match r {
                     Exec::RollOut => EXEC_ROLL_OUT,
-                    Exec::HiddenMap => EXEC_HIDDEN_MAP,
-                    Exec::HiddenNightlord => EXEC_HIDDEN_LORD,
+                    Exec::Concealment => EXEC_HIDDEN_MAP,
+                    Exec::SecondModifier => EXEC_HIDDEN_LORD,
                 },
                 Relaxed,
             );
@@ -345,13 +361,11 @@ unsafe fn set_thread(tid: u32, addrs: &[usize; SLOTS], dr7: u64) -> bool {
 }
 
 pub fn set_want(want: Option<u8>, everdark: Option<bool>, hidden_map: Option<bool>, hidden_lord: Option<bool>) {
-    // Roll results: hidden map 0 = shown, 1 = hidden; hidden Nightlord 0 = shown,
-    // 2 = hidden (1 does not hide it).
-    let v = |x: Option<bool>, on: u32| x.map_or(NONE, |b| if b { on } else { 0 });
+    let b = |v: Option<bool>| v.map_or(NONE, u32::from);
     WANT.store(want.map_or(NONE, u32::from), Relaxed);
-    WANT_EVERDARK.store(v(everdark, 1), Relaxed);
-    WANT_HIDDEN_MAP.store(v(hidden_map, HIDDEN_MAP_ON), Relaxed);
-    WANT_HIDDEN_LORD.store(v(hidden_lord, HIDDEN_LORD_ON), Relaxed);
+    WANT_EVERDARK.store(b(everdark), Relaxed);
+    WANT_HIDDEN_MAP.store(b(hidden_map), Relaxed);
+    WANT_HIDDEN_LORD.store(b(hidden_lord), Relaxed);
 }
 
 /// Watched data addresses (write slots only).
