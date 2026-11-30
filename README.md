@@ -42,19 +42,17 @@ All files live **in the same folder as `Restager.dll`**, whatever the game's wor
 * **Replay the last map:** `copy last_seed.json next_seed.json`.
 * **Back to normal:** delete `next_seed.json`. An empty, malformed or unknown file has the same effect, so a stale value never carries over.
 * The ID must be a JSON **string** that exactly matches the website: `"000"` works, `0`, `"0"` and `" 000"` do not. Unknown fields are ignored and duplicate `seedFinderID` keys are rejected.
-* **Deep of Night options (test build):** add any of these booleans next to the ID. Leave one out (or set it to `null`) to let the game decide.
+* **Deep of Night options:** add either of these next to the ID. Leave one out (or set it to `null`) to let the game decide.
 
   ```json
-  {"seedFinderID": "1112", "everdark": true, "hiddenMap": false, "hiddenNightlord": false}
+  {"seedFinderID": "1112", "everdark": true, "hidden": "nightlord"}
   ```
 
-  * `everdark`: fight the Everdark version of the Nightlord, or the normal one. Ignored for Heolstor (Night Aspect) and Straghess (Dreglord), which have no Everdark version.
-  * `hiddenMap`: hide the points of interest on the map, or show them.
-  * `hiddenNightlord`: hide the Nightlord until the final day, or show it.
-  * The game hides the map or the Nightlord, never both, so `hiddenMap` and `hiddenNightlord` cannot both be `true`.
-  * Anything other than `true`, `false` or `null` makes the whole file invalid (see the log).
+  * `everdark`: `true` for the Everdark version of the Nightlord, `false` for the normal one. Ignored for Heolstor (Night Aspect) and Straghess (Dreglord), which have no Everdark version.
+  * `hidden`: `"map"` hides the points of interest on the map, `"nightlord"` hides the Nightlord until the final day, `"none"` hides neither. The game hides one or the other, never both.
+  * Any other value makes the whole file invalid (see the log).
 * Changes made during an expedition apply to the next departure. The current expedition is never touched.
-* In Deep of Night, `last_seed.json` also records `everdark`, `hiddenMap` and `hiddenNightlord` as the expedition used them, so copying it to `next_seed.json` replays the whole setup. Everdark is left out for Night Aspect and Dreglord.
+* In Deep of Night, `last_seed.json` also records `everdark` and `hidden` as the expedition used them, so copying it to `next_seed.json` replays the whole setup. Everdark is left out for Night Aspect and Dreglord.
 * `last_seed.json` is written once per expedition, about 45 seconds after it starts. It is written only if the observed map is unambiguous. Otherwise the file is **deleted** and the log says why, so an old ID is never mistaken for the current map.
 
 **Co-op (test build):** the guest's game follows the host's map. Since 0.20 the host also changes the Nightlord at the roll itself (Deep of Night), so the guest sees the same Nightlord without the mod (tested with 1112: the guest saw Balancers and the right map). Only the host needs Restager.

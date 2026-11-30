@@ -19,20 +19,19 @@ USE
   Delete it to go back to normal random maps.
 
   Deep of Night: the requested map's Nightlord is forced too (character
-  selection and in-match map). Optional extras, each true or false; leave one
-  out to let the game decide:
-      {"seedFinderID": "1112", "everdark": true, "hiddenMap": false,
-       "hiddenNightlord": false}
-    everdark         Everdark version of the Nightlord or the normal one
-                     (ignored for Night Aspect and Dreglord)
-    hiddenMap        hide the points of interest on the map
-    hiddenNightlord  hide the Nightlord until the final day
-                     (the game hides one or the other: not both true)
+  selection and in-match map). Optional extras; leave one out to let the
+  game decide (see next_seed.example.json):
+      {"seedFinderID": "1112", "everdark": true, "hidden": "nightlord"}
+    everdark   true: Everdark version of the Nightlord, false: normal one
+               (ignored for Night Aspect and Dreglord)
+    hidden     "map": hide the points of interest on the map
+               "nightlord": hide the Nightlord until the final day
+               "none": hide neither (the game never hides both)
   Only the host needs the mod in co-op.
 
   After each expedition starts (about 45 seconds in), Restager\last_seed.json
-  holds the map that was actually used (in Deep of Night also everdark,
-  hiddenMap and hiddenNightlord). To replay it:
+  holds the map that was actually used (in Deep of Night also everdark
+  and hidden). To replay it:
       copy last_seed.json next_seed.json
 
   Edits made during an expedition apply to the next departure.

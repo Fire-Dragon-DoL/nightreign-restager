@@ -44,8 +44,7 @@ pub const CONCEAL_MAP: u32 = 1;
 pub const CONCEAL_LORD: u32 = 2;
 
 static WANT_EVERDARK: AtomicU32 = AtomicU32::new(NONE);
-static WANT_HIDDEN_MAP: AtomicU32 = AtomicU32::new(NONE);
-static WANT_HIDDEN_LORD: AtomicU32 = AtomicU32::new(NONE);
+static WANT_CONCEAL: AtomicU32 = AtomicU32::new(NONE);
 static OPTION_FIXES: AtomicU64 = AtomicU64::new(0);
 /// Last values the game rolled: Nightlord, everdark flag, hidden map, hidden Nightlord.
 static ROLLED: [AtomicU32; 4] = [const { AtomicU32::new(NONE) }; 4];
@@ -187,18 +186,13 @@ unsafe fn fix_r12(
 }
 
 /// The concealment roll (exe+0xe73190) gives one of three results: 0 nothing hidden,
-/// 1 the map's points of interest hidden, 2 the Nightlord hidden. Work out the result
-/// for the requested options from what the game rolled.
+/// 1 the map's points of interest hidden, 2 the Nightlord hidden.
 fn concealment(cur: u32) -> u32 {
-    let map = WANT_HIDDEN_MAP.load(Relaxed);
-    let lord = WANT_HIDDEN_LORD.load(Relaxed);
-    match (map, lord) {
-        (1, _) => CONCEAL_MAP,
-        (_, 1) => CONCEAL_LORD,
-        (0, 0) => 0,
-        (0, _) if cur == CONCEAL_MAP => 0,
-        (_, 0) if cur == CONCEAL_LORD => 0,
-        _ => cur,
+    let w = WANT_CONCEAL.load(Relaxed);
+    if w < NONE {
+        w
+    } else {
+        cur
     }
 }
 
@@ -360,12 +354,20 @@ unsafe fn set_thread(tid: u32, addrs: &[usize; SLOTS], dr7: u64) -> bool {
     done
 }
 
-pub fn set_want(want: Option<u8>, everdark: Option<bool>, hidden_map: Option<bool>, hidden_lord: Option<bool>) {
+pub fn set_want(want: Option<u8>, everdark: Option<bool>, hidden: Option<crate::request::Hidden>) {
+    use crate::request::Hidden;
     let b = |v: Option<bool>| v.map_or(NONE, u32::from);
     WANT.store(want.map_or(NONE, u32::from), Relaxed);
     WANT_EVERDARK.store(b(everdark), Relaxed);
-    WANT_HIDDEN_MAP.store(b(hidden_map), Relaxed);
-    WANT_HIDDEN_LORD.store(b(hidden_lord), Relaxed);
+    WANT_CONCEAL.store(
+        match hidden {
+            None => NONE,
+            Some(Hidden::Nothing) => 0,
+            Some(Hidden::Map) => CONCEAL_MAP,
+            Some(Hidden::Nightlord) => CONCEAL_LORD,
+        },
+        Relaxed,
+    );
 }
 
 /// Watched data addresses (write slots only).

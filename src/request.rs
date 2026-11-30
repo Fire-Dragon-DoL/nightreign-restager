@@ -1,9 +1,9 @@
 //! `next_seed.json` / `last_seed.json` file contract.
 //!
 //! The accepted shape is a JSON object with a string `seedFinderID` and, optionally,
-//! the booleans `everdark`, `hiddenMap` and `hiddenNightlord` (null or absent: the
-//! game decides). Anything else (missing file, numbers, duplicates, bad JSON,
-//! unknown ID, a non-boolean option) means "no override" for that departure.
+//! `"everdark": true|false` and `"hidden": "none"|"map"|"nightlord"` (null or absent:
+//! the game decides). Anything else (missing file, numbers, duplicates, bad JSON,
+//! unknown ID, an invalid option) means "no override" for that departure.
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::fmt;
@@ -22,17 +22,41 @@ pub enum Rejection {
     NotAString,
     Empty,
     UnknownId(String),
-    NotABool(&'static str),
+    BadEverdark,
+    BadHidden,
     DuplicateOption(&'static str),
-    BothHidden,
+}
+
+/// What Deep of Night conceals: the game hides the map's points of interest or the
+/// Nightlord (until the final day), never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hidden {
+    Nothing,
+    Map,
+    Nightlord,
+}
+
+impl Hidden {
+    pub fn name(self) -> &'static str {
+        match self {
+            Hidden::Nothing => "none",
+            Hidden::Map => "map",
+            Hidden::Nightlord => "nightlord",
+        }
+    }
+
+    fn from_name(s: &str) -> Option<Self> {
+        [Hidden::Nothing, Hidden::Map, Hidden::Nightlord]
+            .into_iter()
+            .find(|h| h.name() == s)
+    }
 }
 
 /// Optional choices next to the map. `None`: the game decides.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
     pub everdark: Option<bool>,
-    pub hidden_map: Option<bool>,
-    pub hidden_nightlord: Option<bool>,
+    pub hidden: Option<Hidden>,
 }
 
 impl Options {
@@ -44,14 +68,11 @@ impl Options {
 impl fmt::Display for Options {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts = Vec::new();
-        for (k, v) in [
-            ("everdark", self.everdark),
-            ("hiddenMap", self.hidden_map),
-            ("hiddenNightlord", self.hidden_nightlord),
-        ] {
-            if let Some(b) = v {
-                parts.push(format!("{k}={b}"));
-            }
+        if let Some(b) = self.everdark {
+            parts.push(format!("everdark={b}"));
+        }
+        if let Some(h) = self.hidden {
+            parts.push(format!("hidden={}", h.name()));
         }
         f.write_str(&parts.join(", "))
     }
@@ -63,7 +84,7 @@ pub struct Request {
     pub options: Options,
 }
 
-const OPTION_KEYS: [&str; 3] = ["everdark", "hiddenMap", "hiddenNightlord"];
+const OPTION_KEYS: [&str; 2] = ["everdark", "hidden"];
 
 impl fmt::Display for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -77,12 +98,12 @@ impl fmt::Display for Rejection {
             Rejection::NotAString => write!(f, "\"seedFinderID\" must be a string such as \"000\""),
             Rejection::Empty => write!(f, "\"seedFinderID\" is empty"),
             Rejection::UnknownId(id) => write!(f, "\"{id}\" is not a known seed finder ID"),
-            Rejection::NotABool(k) => write!(f, "\"{k}\" must be true, false or null"),
-            Rejection::DuplicateOption(k) => write!(f, "\"{k}\" appears more than once"),
-            Rejection::BothHidden => write!(
+            Rejection::BadEverdark => write!(f, "\"everdark\" must be true, false or null"),
+            Rejection::BadHidden => write!(
                 f,
-                "hiddenMap and hiddenNightlord cannot both be true (the game hides one or the other)"
+                "\"hidden\" must be \"none\", \"map\", \"nightlord\" or null"
             ),
+            Rejection::DuplicateOption(k) => write!(f, "\"{k}\" appears more than once"),
         }
     }
 }
@@ -96,16 +117,15 @@ enum Field {
     Value(String),
 }
 
-/// An option key: unseen, seen with a value (None for null), or invalid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An option key as seen in the file.
+#[derive(Debug, Clone, PartialEq)]
 enum Opt {
     Unseen,
-    Value(Option<bool>),
-    NotBool,
+    Value(serde_json::Value),
     Duplicate,
 }
 
-struct Root(Field, [Opt; 3]);
+struct Root(Field, [Opt; 2]);
 
 impl<'de> de::Deserialize<'de> for Root {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -117,14 +137,12 @@ impl<'de> de::Deserialize<'de> for Root {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Root, A::Error> {
                 let mut field = Field::Missing;
-                let mut opts = [Opt::Unseen; 3];
+                let mut opts = [Opt::Unseen, Opt::Unseen];
                 while let Some(k) = m.next_key::<String>()? {
                     if let Some(i) = OPTION_KEYS.iter().position(|o| *o == k) {
                         let v: serde_json::Value = m.next_value()?;
-                        opts[i] = match (opts[i], v) {
-                            (Opt::Unseen, serde_json::Value::Bool(b)) => Opt::Value(Some(b)),
-                            (Opt::Unseen, serde_json::Value::Null) => Opt::Value(None),
-                            (Opt::Unseen, _) => Opt::NotBool,
+                        opts[i] = match opts[i] {
+                            Opt::Unseen => Opt::Value(v),
                             _ => Opt::Duplicate,
                         };
                         continue;
@@ -149,6 +167,7 @@ impl<'de> de::Deserialize<'de> for Root {
 
 /// Parse the bytes of `next_seed.json`. `known` decides catalogue membership.
 pub fn parse(bytes: &[u8], known: impl Fn(&str) -> bool) -> Result<Request, Rejection> {
+    use serde_json::Value;
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(Rejection::TooLarge(bytes.len()));
     }
@@ -172,39 +191,35 @@ pub fn parse(bytes: &[u8], known: impl Fn(&str) -> bool) -> Result<Request, Reje
         Field::Value(s) if !known(&s) => return Err(Rejection::UnknownId(s)),
         Field::Value(s) => s,
     };
-    let mut vals = [None; 3];
-    for (i, o) in opts.iter().enumerate() {
-        vals[i] = match *o {
-            Opt::Unseen => None,
-            Opt::Value(v) => v,
-            Opt::NotBool => return Err(Rejection::NotABool(OPTION_KEYS[i])),
-            Opt::Duplicate => return Err(Rejection::DuplicateOption(OPTION_KEYS[i])),
-        };
-    }
-    if vals[1] == Some(true) && vals[2] == Some(true) {
-        return Err(Rejection::BothHidden);
-    }
+    let [dark, hidden] = opts;
+    let everdark = match dark {
+        Opt::Unseen | Opt::Value(Value::Null) => None,
+        Opt::Value(Value::Bool(b)) => Some(b),
+        Opt::Value(_) => return Err(Rejection::BadEverdark),
+        Opt::Duplicate => return Err(Rejection::DuplicateOption("everdark")),
+    };
+    let hidden = match hidden {
+        Opt::Unseen | Opt::Value(Value::Null) => None,
+        Opt::Value(Value::String(s)) => {
+            Some(Hidden::from_name(&s).ok_or(Rejection::BadHidden)?)
+        }
+        Opt::Value(_) => return Err(Rejection::BadHidden),
+        Opt::Duplicate => return Err(Rejection::DuplicateOption("hidden")),
+    };
     Ok(Request {
         id,
-        options: Options {
-            everdark: vals[0],
-            hidden_map: vals[1],
-            hidden_nightlord: vals[2],
-        },
+        options: Options { everdark, hidden },
     })
 }
 
 /// The output document, byte for byte.
 pub fn render(id: &str, o: &Options) -> String {
     let mut s = format!("{{\"seedFinderID\":{}", serde_json::Value::from(id));
-    for (k, v) in [
-        ("everdark", o.everdark),
-        ("hiddenMap", o.hidden_map),
-        ("hiddenNightlord", o.hidden_nightlord),
-    ] {
-        if let Some(b) = v {
-            s.push_str(&format!(",\"{k}\":{b}"));
-        }
+    if let Some(b) = o.everdark {
+        s.push_str(&format!(",\"everdark\":{b}"));
+    }
+    if let Some(h) = o.hidden {
+        s.push_str(&format!(",\"hidden\":\"{}\"", h.name()));
     }
     s.push_str("}\n");
     s
@@ -225,36 +240,46 @@ mod tests {
     }
 
     #[test]
-    fn options_are_optional_booleans() {
+    fn options_are_optional() {
         assert_eq!(o(r#"{"seedFinderID":"000"}"#), Ok(Options::default()));
         assert_eq!(
-            o(r#"{"seedFinderID":"000","everdark":true,"hiddenMap":false,"hiddenNightlord":null}"#),
+            o(r#"{"seedFinderID":"000","everdark":true,"hidden":"nightlord"}"#),
             Ok(Options {
                 everdark: Some(true),
-                hidden_map: Some(false),
-                hidden_nightlord: None
+                hidden: Some(Hidden::Nightlord)
+            })
+        );
+        assert_eq!(
+            o(r#"{"seedFinderID":"000","everdark":null,"hidden":"none"}"#),
+            Ok(Options {
+                everdark: None,
+                hidden: Some(Hidden::Nothing)
+            })
+        );
+        assert_eq!(
+            o(r#"{"seedFinderID":"000","hidden":"map","everdark":false}"#),
+            Ok(Options {
+                everdark: Some(false),
+                hidden: Some(Hidden::Map)
             })
         );
         assert_eq!(
             o(r#"{"seedFinderID":"000","everdark":"yes"}"#),
-            Err(Rejection::NotABool("everdark"))
+            Err(Rejection::BadEverdark)
         );
         assert_eq!(
-            o(r#"{"seedFinderID":"000","hiddenMap":1}"#),
-            Err(Rejection::NotABool("hiddenMap"))
+            o(r#"{"seedFinderID":"000","hidden":"Map"}"#),
+            Err(Rejection::BadHidden)
         );
         assert_eq!(
-            o(r#"{"seedFinderID":"000","hiddenNightlord":true,"hiddenNightlord":true}"#),
-            Err(Rejection::DuplicateOption("hiddenNightlord"))
+            o(r#"{"seedFinderID":"000","hidden":true}"#),
+            Err(Rejection::BadHidden)
         );
         assert_eq!(
-            o(r#"{"everdark":true}"#),
-            Err(Rejection::MissingKey)
+            o(r#"{"seedFinderID":"000","hidden":"map","hidden":"map"}"#),
+            Err(Rejection::DuplicateOption("hidden"))
         );
-        assert_eq!(
-            o(r#"{"seedFinderID":"000","hiddenMap":true,"hiddenNightlord":true}"#),
-            Err(Rejection::BothHidden)
-        );
+        assert_eq!(o(r#"{"everdark":true}"#), Err(Rejection::MissingKey));
     }
 
     #[test]
@@ -350,13 +375,12 @@ mod tests {
         assert_eq!(p(render("1199", &none).trim_end()), Ok("1199".into()));
         let some = Options {
             everdark: Some(true),
-            hidden_map: None,
-            hidden_nightlord: Some(false),
+            hidden: Some(Hidden::Map),
         };
         let text = render("1112", &some);
         assert_eq!(
             text,
-            "{\"seedFinderID\":\"1112\",\"everdark\":true,\"hiddenNightlord\":false}\n"
+            "{\"seedFinderID\":\"1112\",\"everdark\":true,\"hidden\":\"map\"}\n"
         );
         assert_eq!(
             parse(text.as_bytes(), |s| s == "1112"),

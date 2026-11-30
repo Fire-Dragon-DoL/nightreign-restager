@@ -1,6 +1,6 @@
 [package]
 name = "restager"
-version = "0.24.0"
+version = "0.25.0"
 edition = "2021"
 description = "Restager: pick an ELDEN RING NIGHTREIGN expedition map by its nightreign-seed-finder.com ID"
 license = "MIT"

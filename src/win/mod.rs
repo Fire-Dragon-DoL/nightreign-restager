@@ -369,12 +369,14 @@ fn rolled_options(v: [Option<u8>; 4]) -> crate::request::Options {
         _ => None,
     };
     // One concealment result covers both: 0 none, 1 map hidden, 2 Nightlord hidden.
-    let conceal = v[2].map(u32::from).filter(|&c| c <= hwbp::CONCEAL_LORD);
-    crate::request::Options {
-        everdark,
-        hidden_map: conceal.map(|c| c == hwbp::CONCEAL_MAP),
-        hidden_nightlord: conceal.map(|c| c == hwbp::CONCEAL_LORD),
-    }
+    use crate::request::Hidden;
+    let hidden = match v[2].map(u32::from) {
+        Some(0) => Some(Hidden::Nothing),
+        Some(hwbp::CONCEAL_MAP) => Some(Hidden::Map),
+        Some(hwbp::CONCEAL_LORD) => Some(Hidden::Nightlord),
+        _ => None,
+    };
+    crate::request::Options { everdark, hidden }
 }
 
 impl NightlordForcer {
@@ -524,7 +526,7 @@ impl NightlordForcer {
         opts: crate::request::Options,
     ) {
         use crate::session::Phase;
-        hwbp::set_want(want, opts.everdark, opts.hidden_map, opts.hidden_nightlord);
+        hwbp::set_want(want, opts.everdark, opts.hidden);
         if self.last_phase != Some(phase) {
             match phase {
                 Phase::Roundtable => hwbp::clear_rolled(),
