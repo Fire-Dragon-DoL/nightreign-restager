@@ -33,8 +33,20 @@ const NONE: u32 = 0x100;
 
 /// Slot kinds.
 const WRITE: u32 = 0;
-const EXEC_RCX: u32 = 1;
-const EXEC_RDX: u32 = 2;
+/// End of the Nightlord roll: results stored through the pointers at rbp+0x58/+0x60.
+const EXEC_ROLL_OUT: u32 = 1;
+/// Exit of a modifier roll: the result is in r12b.
+const EXEC_HIDDEN_MAP: u32 = 2;
+const EXEC_HIDDEN_LORD: u32 = 3;
+
+static WANT_EVERDARK: AtomicU32 = AtomicU32::new(NONE);
+static WANT_HIDDEN_MAP: AtomicU32 = AtomicU32::new(NONE);
+static WANT_HIDDEN_LORD: AtomicU32 = AtomicU32::new(NONE);
+static OPTION_FIXES: AtomicU64 = AtomicU64::new(0);
+/// Last values the game rolled: Nightlord, everdark flag, hidden map, hidden Nightlord.
+static ROLLED: [AtomicU32; 4] = [const { AtomicU32::new(NONE) }; 4];
+/// Nightlords that have no Everdark version: Heolstor (Night Aspect), Straghess (Dreglord).
+const NO_EVERDARK: [u8; 2] = [7, 9];
 
 static KIND: [AtomicU32; SLOTS] = [const { AtomicU32::new(WRITE) }; SLOTS];
 static ADDR: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
@@ -77,14 +89,12 @@ pub unsafe fn on_single_step(ctx: &mut CONTEXT) -> bool {
             if ctx.Rip as usize != addr {
                 continue;
             }
-            let reg = if kind == EXEC_RCX {
-                &mut ctx.Rcx
-            } else {
-                &mut ctx.Rdx
+            let (what, cur, fixed) = match kind {
+                EXEC_ROLL_OUT => fix_roll_out(ctx),
+                EXEC_HIDDEN_MAP => fix_r12(ctx, &WANT_HIDDEN_MAP, 2, "hidden map roll"),
+                _ => fix_r12(ctx, &WANT_HIDDEN_LORD, 3, "hidden nightlord roll"),
             };
-            let cur = (*reg & 0xff) as u8;
-            let fixed = fix_roll(reg);
-            super::events::hit(ctx, "nightlord roll", addr, cur, fixed);
+            super::events::hit(ctx, what, addr, cur, fixed);
             super::guard::record_hit(ctx, addr, 2);
             // Resume flag: run the instruction instead of breaking on it again.
             ctx.EFlags |= 0x1_0000;
@@ -102,18 +112,69 @@ pub unsafe fn on_single_step(ctx: &mut CONTEXT) -> bool {
     ours
 }
 
-/// Replace the rolled Nightlord in the low byte of `reg` (only a real roll, 0..=9).
-fn fix_roll(reg: &mut u64) -> bool {
+/// At the end of the roll: rewrite the Nightlord (only a real roll, 0..=9) and the
+/// Everdark flag through the two result pointers. Returns (label, rolled, changed).
+unsafe fn fix_roll_out(ctx: &CONTEXT) -> (&'static str, u8, bool) {
+    let rbp = ctx.Rbp as usize;
+    let (Some(p_lord), Some(p_dark)) = (
+        super::mem::read::<usize>(rbp + 0x58),
+        super::mem::read::<usize>(rbp + 0x60),
+    ) else {
+        return ("nightlord roll (no result pointers)", 0xEE, false);
+    };
+    let (Some(lord), Some(dark)) = (super::mem::read::<u8>(p_lord), super::mem::read::<u8>(p_dark))
+    else {
+        return ("nightlord roll (results unreadable)", 0xEE, false);
+    };
+    ROLLED[0].store(lord as u32, Relaxed);
+    ROLLED[1].store(dark as u32, Relaxed);
+    let mut changed = false;
+    let mut now = lord;
     let want = WANT.load(Relaxed);
-    let cur = (*reg & 0xff) as u32;
-    if want >= NONE || cur > 9 || cur == want {
-        return false;
+    if want < NONE && lord <= 9 && lord as u32 != want {
+        std::ptr::write_volatile(p_lord as *mut u8, want as u8);
+        LAST_FROM.store(lord as u32, Relaxed);
+        ROLL_FIXES.fetch_add(1, Relaxed);
+        now = want as u8;
+        changed = true;
     }
-    *reg = (*reg & !0xff) | want as u64;
-    LAST_FROM.store(cur, Relaxed);
-    ROLL_FIXES.fetch_add(1, Relaxed);
-    true
+    let dark_want = WANT_EVERDARK.load(Relaxed);
+    if dark_want < NONE && now <= 9 && !NO_EVERDARK.contains(&now) && dark as u32 != dark_want {
+        std::ptr::write_volatile(p_dark as *mut u8, dark_want as u8);
+        OPTION_FIXES.fetch_add(1, Relaxed);
+        changed = true;
+    }
+    ("nightlord roll (value=nightlord; everdark flag follows)", lord, changed)
 }
+
+/// At the exit of a modifier roll: set r12b (the result) to the wanted 0/1, only when
+/// called from the expedition setup (return address in the game's setup code).
+unsafe fn fix_r12(
+    ctx: &mut CONTEXT,
+    want: &AtomicU32,
+    slot: usize,
+    label: &'static str,
+) -> (&'static str, u8, bool) {
+    let cur = (ctx.R12 & 0xff) as u8;
+    ROLLED[slot].store(cur as u32, Relaxed);
+    let w = want.load(Relaxed);
+    if w >= NONE || cur as u32 == w {
+        return (label, cur, false);
+    }
+    // Frame at the exit block: 0x40 locals and five pushes below the return address.
+    let (base, _) = super::guard::image();
+    let ret = super::mem::read::<u64>(ctx.Rsp as usize + 0x68).unwrap_or(0);
+    let from_setup = ret >= base + SETUP_CODE.0 && ret < base + SETUP_CODE.1;
+    if !from_setup {
+        return ("modifier roll from elsewhere (kept)", cur, false);
+    }
+    ctx.R12 = (ctx.R12 & !0xff) | w as u64;
+    OPTION_FIXES.fetch_add(1, Relaxed);
+    (label, cur, true)
+}
+
+/// Expedition setup code that calls the modifier rolls (exe 1.3.3.0).
+const SETUP_CODE: (u64, u64) = (0xb40000, 0xb70000);
 
 /// Put the wanted value back into slot `i` if its object is still the one we watch.
 fn fix(i: usize) -> bool {
@@ -142,11 +203,12 @@ fn fix(i: usize) -> bool {
     true
 }
 
-/// Which register an execute breakpoint rewrites.
-#[derive(Clone, Copy)]
-pub enum Reg {
-    Cl,
-    Dl,
+/// What an execute breakpoint does.
+#[derive(Clone, Copy, Debug)]
+pub enum Exec {
+    RollOut,
+    HiddenMap,
+    HiddenNightlord,
 }
 
 /// Execute breakpoints on `rolls` (instruction address, register holding the rolled
@@ -154,7 +216,7 @@ pub enum Reg {
 /// start with `vt`. Bit i of `fixable` lets objs[i] be corrected; the others are only
 /// recorded. Empty lists remove all breakpoints. Returns (threads updated, threads seen).
 pub fn watch(
-    rolls: &[(usize, Reg)],
+    rolls: &[(usize, Exec)],
     objs: &[usize],
     fixable: u32,
     vt: usize,
@@ -166,8 +228,9 @@ pub fn watch(
         if let Some(&(a, r)) = rolls.get(i) {
             KIND[i].store(
                 match r {
-                    Reg::Cl => EXEC_RCX,
-                    Reg::Dl => EXEC_RDX,
+                    Exec::RollOut => EXEC_ROLL_OUT,
+                    Exec::HiddenMap => EXEC_HIDDEN_MAP,
+                    Exec::HiddenNightlord => EXEC_HIDDEN_LORD,
                 },
                 Relaxed,
             );
@@ -268,8 +331,12 @@ unsafe fn set_thread(tid: u32, addrs: &[usize; SLOTS], dr7: u64) -> bool {
     done
 }
 
-pub fn set_want(want: Option<u8>) {
+pub fn set_want(want: Option<u8>, everdark: Option<bool>, hidden_map: Option<bool>, hidden_lord: Option<bool>) {
+    let b = |v: Option<bool>| v.map_or(NONE, u32::from);
     WANT.store(want.map_or(NONE, u32::from), Relaxed);
+    WANT_EVERDARK.store(b(everdark), Relaxed);
+    WANT_HIDDEN_MAP.store(b(hidden_map), Relaxed);
+    WANT_HIDDEN_LORD.store(b(hidden_lord), Relaxed);
 }
 
 /// Watched data addresses (write slots only).
@@ -286,7 +353,10 @@ pub struct Stats {
     pub hits: [u64; SLOTS],
     pub fixes: u64,
     pub roll_fixes: u64,
+    pub option_fixes: u64,
     pub last: Option<u8>,
+    /// Last rolled: Nightlord, everdark flag, hidden map, hidden Nightlord.
+    pub rolled: [Option<u8>; 4],
 }
 
 pub fn stats() -> Stats {
@@ -295,6 +365,11 @@ pub fn stats() -> Stats {
         hits: std::array::from_fn(|i| HITS[i].load(Relaxed)),
         fixes: FIXES.load(Relaxed),
         roll_fixes: ROLL_FIXES.load(Relaxed),
+        option_fixes: OPTION_FIXES.load(Relaxed),
         last: (last < NONE).then_some(last as u8),
+        rolled: std::array::from_fn(|i| {
+            let v = ROLLED[i].load(Relaxed);
+            (v < NONE).then_some(v as u8)
+        }),
     }
 }

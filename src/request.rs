@@ -1,8 +1,9 @@
 //! `next_seed.json` / `last_seed.json` file contract.
 //!
-//! The only accepted shape is a JSON object with a string `seedFinderID`.
-//! Anything else (missing file, numbers, null, duplicates, bad JSON, unknown ID)
-//! means "no override" for that departure.
+//! The accepted shape is a JSON object with a string `seedFinderID` and, optionally,
+//! the booleans `everdark`, `hiddenMap` and `hiddenNightlord` (null or absent: the
+//! game decides). Anything else (missing file, numbers, duplicates, bad JSON,
+//! unknown ID, a non-boolean option) means "no override" for that departure.
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::fmt;
@@ -21,7 +22,47 @@ pub enum Rejection {
     NotAString,
     Empty,
     UnknownId(String),
+    NotABool(&'static str),
+    DuplicateOption(&'static str),
 }
+
+/// Optional choices next to the map. `None`: the game decides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    pub everdark: Option<bool>,
+    pub hidden_map: Option<bool>,
+    pub hidden_nightlord: Option<bool>,
+}
+
+impl Options {
+    pub fn is_empty(&self) -> bool {
+        *self == Options::default()
+    }
+}
+
+impl fmt::Display for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut parts = Vec::new();
+        for (k, v) in [
+            ("everdark", self.everdark),
+            ("hiddenMap", self.hidden_map),
+            ("hiddenNightlord", self.hidden_nightlord),
+        ] {
+            if let Some(b) = v {
+                parts.push(format!("{k}={b}"));
+            }
+        }
+        f.write_str(&parts.join(", "))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub id: String,
+    pub options: Options,
+}
+
+const OPTION_KEYS: [&str; 3] = ["everdark", "hiddenMap", "hiddenNightlord"];
 
 impl fmt::Display for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -35,6 +76,8 @@ impl fmt::Display for Rejection {
             Rejection::NotAString => write!(f, "\"seedFinderID\" must be a string such as \"000\""),
             Rejection::Empty => write!(f, "\"seedFinderID\" is empty"),
             Rejection::UnknownId(id) => write!(f, "\"{id}\" is not a known seed finder ID"),
+            Rejection::NotABool(k) => write!(f, "\"{k}\" must be true, false or null"),
+            Rejection::DuplicateOption(k) => write!(f, "\"{k}\" appears more than once"),
         }
     }
 }
@@ -48,7 +91,16 @@ enum Field {
     Value(String),
 }
 
-struct Root(Field);
+/// An option key: unseen, seen with a value (None for null), or invalid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opt {
+    Unseen,
+    Value(Option<bool>),
+    NotBool,
+    Duplicate,
+}
+
+struct Root(Field, [Opt; 3]);
 
 impl<'de> de::Deserialize<'de> for Root {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -60,7 +112,18 @@ impl<'de> de::Deserialize<'de> for Root {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Root, A::Error> {
                 let mut field = Field::Missing;
+                let mut opts = [Opt::Unseen; 3];
                 while let Some(k) = m.next_key::<String>()? {
+                    if let Some(i) = OPTION_KEYS.iter().position(|o| *o == k) {
+                        let v: serde_json::Value = m.next_value()?;
+                        opts[i] = match (opts[i], v) {
+                            (Opt::Unseen, serde_json::Value::Bool(b)) => Opt::Value(Some(b)),
+                            (Opt::Unseen, serde_json::Value::Null) => Opt::Value(None),
+                            (Opt::Unseen, _) => Opt::NotBool,
+                            _ => Opt::Duplicate,
+                        };
+                        continue;
+                    }
                     if k != "seedFinderID" {
                         m.next_value::<IgnoredAny>()?;
                         continue;
@@ -72,7 +135,7 @@ impl<'de> de::Deserialize<'de> for Root {
                         _ => Field::Duplicate,
                     };
                 }
-                Ok(Root(field))
+                Ok(Root(field, opts))
             }
         }
         d.deserialize_map(V)
@@ -80,7 +143,7 @@ impl<'de> de::Deserialize<'de> for Root {
 }
 
 /// Parse the bytes of `next_seed.json`. `known` decides catalogue membership.
-pub fn parse(bytes: &[u8], known: impl Fn(&str) -> bool) -> Result<String, Rejection> {
+pub fn parse(bytes: &[u8], known: impl Fn(&str) -> bool) -> Result<Request, Rejection> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(Rejection::TooLarge(bytes.len()));
     }
@@ -94,16 +157,33 @@ pub fn parse(bytes: &[u8], known: impl Fn(&str) -> bool) -> Result<String, Rejec
             Err(e) => Err(Rejection::Json(e.to_string())),
         };
     }
-    let Root(field) =
+    let Root(field, opts) =
         serde_json::from_str::<Root>(text).map_err(|e| Rejection::Json(e.to_string()))?;
-    match field {
-        Field::Missing => Err(Rejection::MissingKey),
-        Field::Duplicate => Err(Rejection::DuplicateKey),
-        Field::NotString => Err(Rejection::NotAString),
-        Field::Value(s) if s.is_empty() => Err(Rejection::Empty),
-        Field::Value(s) if !known(&s) => Err(Rejection::UnknownId(s)),
-        Field::Value(s) => Ok(s),
+    let id = match field {
+        Field::Missing => return Err(Rejection::MissingKey),
+        Field::Duplicate => return Err(Rejection::DuplicateKey),
+        Field::NotString => return Err(Rejection::NotAString),
+        Field::Value(s) if s.is_empty() => return Err(Rejection::Empty),
+        Field::Value(s) if !known(&s) => return Err(Rejection::UnknownId(s)),
+        Field::Value(s) => s,
+    };
+    let mut vals = [None; 3];
+    for (i, o) in opts.iter().enumerate() {
+        vals[i] = match *o {
+            Opt::Unseen => None,
+            Opt::Value(v) => v,
+            Opt::NotBool => return Err(Rejection::NotABool(OPTION_KEYS[i])),
+            Opt::Duplicate => return Err(Rejection::DuplicateOption(OPTION_KEYS[i])),
+        };
     }
+    Ok(Request {
+        id,
+        options: Options {
+            everdark: vals[0],
+            hidden_map: vals[1],
+            hidden_nightlord: vals[2],
+        },
+    })
 }
 
 /// The output document, byte for byte.
@@ -121,7 +201,39 @@ mod tests {
         matches!(s, "000" | "1199" | "042")
     }
     fn p(s: &str) -> Result<String, Rejection> {
-        parse(s.as_bytes(), known)
+        parse(s.as_bytes(), known).map(|r| r.id)
+    }
+    fn o(s: &str) -> Result<Options, Rejection> {
+        parse(s.as_bytes(), known).map(|r| r.options)
+    }
+
+    #[test]
+    fn options_are_optional_booleans() {
+        assert_eq!(o(r#"{"seedFinderID":"000"}"#), Ok(Options::default()));
+        assert_eq!(
+            o(r#"{"seedFinderID":"000","everdark":true,"hiddenMap":false,"hiddenNightlord":null}"#),
+            Ok(Options {
+                everdark: Some(true),
+                hidden_map: Some(false),
+                hidden_nightlord: None
+            })
+        );
+        assert_eq!(
+            o(r#"{"seedFinderID":"000","everdark":"yes"}"#),
+            Err(Rejection::NotABool("everdark"))
+        );
+        assert_eq!(
+            o(r#"{"seedFinderID":"000","hiddenMap":1}"#),
+            Err(Rejection::NotABool("hiddenMap"))
+        );
+        assert_eq!(
+            o(r#"{"seedFinderID":"000","hiddenNightlord":true,"hiddenNightlord":true}"#),
+            Err(Rejection::DuplicateOption("hiddenNightlord"))
+        );
+        assert_eq!(
+            o(r#"{"everdark":true}"#),
+            Err(Rejection::MissingKey)
+        );
     }
 
     #[test]
@@ -138,7 +250,7 @@ mod tests {
     fn accepts_bom_and_ignores_unknown_fields() {
         let mut b = b"\xEF\xBB\xBF".to_vec();
         b.extend_from_slice(br#"{"note":[1,{"x":null}],"seedFinderID":"000","v":2}"#);
-        assert_eq!(parse(&b, known), Ok("000".into()));
+        assert_eq!(parse(&b, known).map(|r| r.id), Ok("000".into()));
     }
 
     #[test]
@@ -202,7 +314,7 @@ mod tests {
             p(r#"{"seedFinderID":"000"} x"#),
             Err(Rejection::Json(_))
         ));
-        assert_eq!(parse(&[0xFF, 0xFE], known), Err(Rejection::NotUtf8));
+        assert_eq!(parse(&[0xFF, 0xFE], known).map(|r| r.id), Err(Rejection::NotUtf8));
         let big = format!(
             r#"{{"seedFinderID":"000","pad":"{}"}}"#,
             "x".repeat(MAX_INPUT_BYTES)

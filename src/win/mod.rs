@@ -321,12 +321,16 @@ const RVA_DRAW_FIRST_READ: usize = 0x6b2ccf;
 /// vtable of the expedition settings object that holds the rolled Nightlord (1.3.3.0).
 const RVA_SETTINGS_VTABLE: usize = 0x2c75d20;
 const NIGHTLORD_OFFSET: usize = 0x17c;
-/// The Nightlord roll (exe+0xe7ddb0, 1.3.3.0) stores its result through r8 at two
-/// places: a pick forced by an event flag (`mov [r8],cl`) and the weighted random pick
-/// (`mov [r8],dl`). Execute breakpoints there make the roll itself give the wanted one.
-const ROLL_STORES: [(usize, [u8; 3], hwbp::Reg); 2] = [
-    (0xe7e0d1, [0x41, 0x88, 0x08], hwbp::Reg::Cl),
-    (0xe7e109, [0x41, 0x88, 0x10], hwbp::Reg::Dl),
+/// Execute breakpoints in the expedition rolls (exe 1.3.3.0), with the code expected
+/// there:
+/// * the Nightlord roll (exe+0xe7ddb0) after both of its pick paths have stored the
+///   Nightlord and the Everdark flag through its result pointers (`mov rdx,[rbp-0x20]`);
+/// * the exits of the two Deep of Night modifier rolls (`movzx eax,r12b`): exe+0xe73190
+///   (result passed to settings vtable+0x1b0) and exe+0xe72f80 (vtable+0x1c0).
+const ROLL_STORES: [(usize, [u8; 4], hwbp::Exec); 3] = [
+    (0xe7e118, [0x48, 0x8b, 0x55, 0xe0], hwbp::Exec::RollOut),
+    (0xe7336e, [0x41, 0x0f, 0xb6, 0xc4], hwbp::Exec::HiddenMap),
+    (0xe7315e, [0x41, 0x0f, 0xb6, 0xc4], hwbp::Exec::HiddenNightlord),
 ];
 /// Watch the Nightlord writes without correcting them (diagnostic switch).
 const RECORD_ONLY: bool = false;
@@ -344,17 +348,17 @@ struct NightlordForcer {
     active: bool,
     last_refresh: u64,
     /// Roll instructions verified for this exe (None until checked).
-    rolls: Option<Vec<(usize, hwbp::Reg)>>,
+    rolls: Option<Vec<(usize, hwbp::Exec)>>,
     stats: (Vec<u64>, u64, u64),
 }
 
 impl NightlordForcer {
-    fn rolls(&mut self, base: usize) -> Vec<(usize, hwbp::Reg)> {
+    fn rolls(&mut self, base: usize) -> Vec<(usize, hwbp::Exec)> {
         if self.rolls.is_none() {
-            let ok: Vec<(usize, hwbp::Reg)> = ROLL_STORES
+            let ok: Vec<(usize, hwbp::Exec)> = ROLL_STORES
                 .iter()
                 .filter(|(rva, code, _)| {
-                    mem::read_vec(base + rva, 3).is_some_and(|b| b == code)
+                    mem::read_vec(base + rva, 4).is_some_and(|b| b == code)
                 })
                 .map(|&(rva, _, r)| (base + rva, r))
                 .collect();
@@ -487,9 +491,15 @@ impl NightlordForcer {
         }
     }
 
-    fn tick(&mut self, base: usize, phase: crate::session::Phase, want: Option<u8>) {
+    fn tick(
+        &mut self,
+        base: usize,
+        phase: crate::session::Phase,
+        want: Option<u8>,
+        opts: crate::request::Options,
+    ) {
         use crate::session::Phase;
-        hwbp::set_want(want);
+        hwbp::set_want(want, opts.everdark, opts.hidden_map, opts.hidden_nightlord);
         match phase {
             Phase::Roundtable if want.is_some() => {
                 self.find(base);
@@ -518,11 +528,12 @@ impl NightlordForcer {
             _ => {}
         }
         let st = hwbp::stats();
-        let now = (st.hits.to_vec(), st.fixes, st.roll_fixes);
+        let now = (st.hits.to_vec(), st.fixes, st.roll_fixes + (st.option_fixes << 32));
         if now != self.stats {
             log(&format!(
-                "nightlord: breakpoint hits per slot {:?}, rolls changed {} time(s), field corrected {} time(s) (last value replaced {:?})",
-                st.hits, st.roll_fixes, st.fixes, st.last
+                "nightlord: breakpoint hits per slot {:?}, rolls changed {} time(s), options changed {} time(s), field corrected {} time(s) (last value replaced {:?}); game rolled nightlord {:?}, everdark {:?}, hidden map {:?}, hidden nightlord {:?}",
+                st.hits, st.roll_fixes, st.option_fixes, st.fixes, st.last,
+                st.rolled[0], st.rolled[1], st.rolled[2], st.rolled[3]
             ));
             self.stats = now;
         }
@@ -869,7 +880,7 @@ fn run() {
         }
         ctl.tick(&mut adapter, t);
         let want = game_nightlord(&mut adapter, ctl.requested_set());
-        forcer.tick(base, phase, want);
+        forcer.tick(base, phase, want, ctl.options());
         std::thread::sleep(TICK);
     }
 }

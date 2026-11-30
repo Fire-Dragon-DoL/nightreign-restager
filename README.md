@@ -42,6 +42,16 @@ All files live **in the same folder as `Restager.dll`**, whatever the game's wor
 * **Replay the last map:** `copy last_seed.json next_seed.json`.
 * **Back to normal:** delete `next_seed.json`. An empty, malformed or unknown file has the same effect, so a stale value never carries over.
 * The ID must be a JSON **string** that exactly matches the website: `"000"` works, `0`, `"0"` and `" 000"` do not. Unknown fields are ignored and duplicate `seedFinderID` keys are rejected.
+* **Deep of Night options (test build):** add any of these booleans next to the ID. Leave one out (or set it to `null`) to let the game decide.
+
+  ```json
+  {"seedFinderID": "1112", "everdark": true, "hiddenMap": false, "hiddenNightlord": false}
+  ```
+
+  * `everdark`: fight the Everdark version of the Nightlord, or the normal one. Ignored for Heolstor (Night Aspect) and Straghess (Dreglord), which have no Everdark version.
+  * `hiddenMap`: hide the points of interest on the map, or show them.
+  * `hiddenNightlord`: hide the Nightlord until the final day, or show it.
+  * Anything other than `true`, `false` or `null` makes the whole file invalid (see the log).
 * Changes made during an expedition apply to the next departure. The current expedition is never touched.
 * `last_seed.json` is written once per expedition, about 45 seconds after it starts. It is written only if the observed map is unambiguous. Otherwise the file is **deleted** and the log says why, so an old ID is never mistaken for the current map.
 

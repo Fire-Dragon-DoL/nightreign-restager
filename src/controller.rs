@@ -50,6 +50,7 @@ pub struct Controller {
     last_poll: Option<u64>,
     last_input_note: String,
     mutation_disabled: Option<String>,
+    options: request::Options,
 }
 
 fn field_value(r: &SetRow, f: Field) -> i32 {
@@ -71,6 +72,7 @@ impl Controller {
             last_poll: None,
             last_input_note: String::new(),
             mutation_disabled: None,
+            options: request::Options::default(),
         }
     }
 
@@ -81,6 +83,15 @@ impl Controller {
     /// MapPatternSet row of the override currently applied.
     pub fn requested_set(&self) -> Option<i32> {
         self.applied.as_ref().map(|a| a.plan.set_id)
+    }
+
+    /// Everdark / hidden map / hidden Nightlord choices of the active request.
+    pub fn options(&self) -> request::Options {
+        if self.applied.is_some() {
+            self.options
+        } else {
+            request::Options::default()
+        }
     }
 
     /// Stop changing game memory for the rest of the session (recording continues).
@@ -366,6 +377,7 @@ impl Controller {
     }
 
     fn desired(&mut self) -> Option<String> {
+        self.options = request::Options::default();
         let path = self.dir.join(files::INPUT_FILE);
         let (result, note) = match files::read_bounded(&path) {
             Ok(None) => (
@@ -377,10 +389,18 @@ impl Controller {
                 format!("{} unreadable ({e}): ordinary selection", files::INPUT_FILE),
             ),
             Ok(Some(bytes)) => match request::parse(&bytes, |s| self.catalogue.contains(s)) {
-                Ok(id) => (
-                    Some(id.clone()),
-                    format!("{} requests {id}", files::INPUT_FILE),
-                ),
+                Ok(r) => {
+                    self.options = r.options;
+                    let extra = if r.options.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", r.options)
+                    };
+                    (
+                        Some(r.id.clone()),
+                        format!("{} requests {}{extra}", files::INPUT_FILE, r.id),
+                    )
+                }
                 Err(e) => (
                     None,
                     format!("{} ignored: {e}; ordinary selection", files::INPUT_FILE),
