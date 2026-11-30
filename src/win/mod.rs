@@ -358,19 +358,19 @@ struct NightlordForcer {
 /// Turn the final roll values into the options written to last_seed.json. Values
 /// other than 0/1 (and Everdark for Nightlords without one) are left out.
 fn rolled_options(v: [Option<u8>; 4]) -> crate::request::Options {
-    let b = |x: Option<u8>| match x {
+    let b = |x: Option<u8>, on: u32| match x {
         Some(0) => Some(false),
-        Some(1) => Some(true),
+        Some(n) if n as u32 == on => Some(true),
         _ => None,
     };
     let everdark = match v[0] {
-        Some(n) if n <= 9 && n != 7 && n != 9 => b(v[1]),
+        Some(n) if n <= 9 && n != 7 && n != 9 => b(v[1], 1),
         _ => None,
     };
     crate::request::Options {
         everdark,
-        hidden_map: b(v[2]),
-        hidden_nightlord: b(v[3]),
+        hidden_map: b(v[2], hwbp::HIDDEN_MAP_ON),
+        hidden_nightlord: b(v[3], hwbp::HIDDEN_LORD_ON),
     }
 }
 

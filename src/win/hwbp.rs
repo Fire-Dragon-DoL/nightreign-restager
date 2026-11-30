@@ -39,6 +39,10 @@ const EXEC_ROLL_OUT: u32 = 1;
 const EXEC_HIDDEN_MAP: u32 = 2;
 const EXEC_HIDDEN_LORD: u32 = 3;
 
+/// Roll result values that mean "hidden".
+pub const HIDDEN_MAP_ON: u32 = 1;
+pub const HIDDEN_LORD_ON: u32 = 2;
+
 static WANT_EVERDARK: AtomicU32 = AtomicU32::new(NONE);
 static WANT_HIDDEN_MAP: AtomicU32 = AtomicU32::new(NONE);
 static WANT_HIDDEN_LORD: AtomicU32 = AtomicU32::new(NONE);
@@ -341,11 +345,13 @@ unsafe fn set_thread(tid: u32, addrs: &[usize; SLOTS], dr7: u64) -> bool {
 }
 
 pub fn set_want(want: Option<u8>, everdark: Option<bool>, hidden_map: Option<bool>, hidden_lord: Option<bool>) {
-    let b = |v: Option<bool>| v.map_or(NONE, u32::from);
+    // Roll results: hidden map 0 = shown, 1 = hidden; hidden Nightlord 0 = shown,
+    // 2 = hidden (1 does not hide it).
+    let v = |x: Option<bool>, on: u32| x.map_or(NONE, |b| if b { on } else { 0 });
     WANT.store(want.map_or(NONE, u32::from), Relaxed);
-    WANT_EVERDARK.store(b(everdark), Relaxed);
-    WANT_HIDDEN_MAP.store(b(hidden_map), Relaxed);
-    WANT_HIDDEN_LORD.store(b(hidden_lord), Relaxed);
+    WANT_EVERDARK.store(v(everdark, 1), Relaxed);
+    WANT_HIDDEN_MAP.store(v(hidden_map, HIDDEN_MAP_ON), Relaxed);
+    WANT_HIDDEN_LORD.store(v(hidden_lord, HIDDEN_LORD_ON), Relaxed);
 }
 
 /// Watched data addresses (write slots only).
