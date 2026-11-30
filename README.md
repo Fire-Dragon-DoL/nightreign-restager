@@ -7,7 +7,7 @@ A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
 IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-finder.com/), for example `000`, `042` or `1105`.
 
-> **Status: 1.0.1.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the hidden map and hidden Nightlord options work. Whether `"everdark"` changes the fight is not yet confirmed in game.
+> **Status: 1.0.2.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the hidden map and hidden Nightlord options work. Whether `"everdark"` changes the fight is not yet confirmed in game.
 
 ## Install
 

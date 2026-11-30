@@ -157,3 +157,12 @@ button.icon {
 .seed a {
   align-self: center;
 }
+
+.spoiler {
+  margin: 12px 0 16px;
+}
+
+.spoiler summary {
+  cursor: pointer;
+  color: var(--muted);
+}

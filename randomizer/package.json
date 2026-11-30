@@ -1,6 +1,6 @@
 {
   "name": "restager-randomizer",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Single-file HTML page that rolls a Nightreign seed and writes Restager's next_seed.json.",
   "license": "MIT",

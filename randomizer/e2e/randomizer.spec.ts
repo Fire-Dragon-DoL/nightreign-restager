@@ -73,3 +73,10 @@ test('copies the seed number and links to Seed Finder', async ({ page, context }
     `https://nightreign-seed-finder.com/result/${seed}`,
   );
 });
+
+test('keeps the seed details behind a spoiler', async ({ page }) => {
+  await page.goto(page_url);
+  await expect(page.getByTestId('nightlord')).toBeHidden();
+  await page.getByText('Spoiler', { exact: true }).click();
+  await expect(page.getByTestId('nightlord')).toBeVisible();
+});

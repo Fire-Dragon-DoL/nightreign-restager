@@ -188,21 +188,24 @@ export function App() {
                 Open on Seed Finder (spoilers)
               </a>
             </div>
-            <dl>
-              <dt>Nightlord</dt>
-              <dd data-testid="nightlord">
-                {nightlordName(result.seed.nightlord)}
-                {result.everdark ? ', Everdark' : ''}
-              </dd>
-              <dt>Map</dt>
-              <dd data-testid="map">
-                {MAPS[result.seed.map]?.name}
-                {result.hiddenMap ? ', points of interest hidden' : ''}
-              </dd>
-              <dt>Special event</dt>
-              <dd data-testid="event">{eventLabel(result.seed.event)}</dd>
-            </dl>
-            <pre data-testid="json">{nextSeedJson(result)}</pre>
+            <details className="spoiler">
+              <summary>Spoiler</summary>
+              <dl>
+                <dt>Nightlord</dt>
+                <dd data-testid="nightlord">
+                  {nightlordName(result.seed.nightlord)}
+                  {result.everdark ? ', Everdark' : ''}
+                </dd>
+                <dt>Map</dt>
+                <dd data-testid="map">
+                  {MAPS[result.seed.map]?.name}
+                  {result.hiddenMap ? ', points of interest hidden' : ''}
+                </dd>
+                <dt>Special event</dt>
+                <dd data-testid="event">{eventLabel(result.seed.event)}</dd>
+              </dl>
+              <pre data-testid="json">{nextSeedJson(result)}</pre>
+            </details>
             <div className="actions">
               <button type="button" onClick={() => reroll(choices)}>
                 Re-roll
