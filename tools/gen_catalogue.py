@@ -84,7 +84,8 @@ def main():
             continue
         if set_id % 1000 // 10 != nl or set_id % 10 != tr:
             errors.append(f"{sid}: set {set_id} disagrees with {r['nightlord']}/{r['map_type']}")
-        catalogue.append({"id": sid, "nightlord": nl, "terrain": tr, "set": set_id})
+        event = r.get("Event") or r.get("special_event") or ""
+        catalogue.append({"id": sid, "nightlord": nl, "terrain": tr, "set": set_id, "event": event})
 
     if a.flags:
         per = collections.defaultdict(set)
@@ -108,7 +109,7 @@ def main():
         "inputSha256": hashlib.sha256(raw).hexdigest(),
         "datasetVersion": (doc.get("meta", {}) or {}).get("datasetVersion") if isinstance(doc, dict) else None,
         "count": len(catalogue),
-        "fields": "id = website seedFinderID = game patternId; nightlord 0..9; terrain 0 normal,1 mountaintop,2 crater,3 rotted woods,4 great hollow,5 noklateo; set = MapPatternSet row",
+        "fields": "id = website seedFinderID = game patternId; nightlord 0..9; terrain 0 normal,1 mountaintop,2 crater,3 rotted woods,4 great hollow,5 noklateo; set = MapPatternSet row; event = the website's special-event key ('' for none)",
     }
     with open(a.out, "w", newline="\n") as f:
         f.write('{"meta":' + json.dumps(meta) + ',\n"patterns":[\n')

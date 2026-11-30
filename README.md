@@ -7,7 +7,7 @@ A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
 IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-finder.com/), for example `000`, `042` or `1105`.
 
-> **Status: 0.4.0, experimental.** Live tests on exe 1.3.3.0 established how the draw works (`exe+0x6b2aa0`): it picks a `MapPatternSet` row by weight from the Nightlord's rows, then one map from a set → map cache built at boot (`[[exe+0x3c13258]+0xc28]`). 0.4.0 forces the row by weight and pins the map by redirecting that row's cache entries to the requested map. In the Deep of Night the Nightlord is chosen before the draw; 0.5.0 boosts and pins every row of the requested terrain for every Nightlord, so the draw lands on the requested map whatever Nightlord was rolled (whether the fight follows the map's Nightlord is under test).
+> **Status: 1.0.0.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the hidden map and hidden Nightlord options work. Whether `"everdark"` changes the fight is not yet confirmed in game.
 
 ## Install
 
@@ -57,6 +57,20 @@ All files live **in the same folder as `Restager.dll`**, whatever the game's wor
 
 **Co-op (test build):** the guest's game follows the host's map. Since 0.20 the host also changes the Nightlord at the roll itself (Deep of Night), so the guest sees the same Nightlord without the mod (tested with 1112: the guest saw Balancers and the right map). Only the host needs Restager.
 
+## Randomizer
+
+The zip includes `randomizer.html`, a single page that works offline: double-click it to open it from the mod folder (`file://`). Choose:
+
+* **Nightlord:** random or one of the ten;
+* **Version:** random, normal or Everdark (always normal for Night Aspect and Dreglord);
+* **Map:** random, Normal, Mountaintop, Crater, Rotted Woods, Great Hollow or Noklateo;
+* **Hidden map:** random, yes or no (always no for Great Hollow);
+* **Raid:** random, yes or no (seeds whose special event is a Nightlord raid, such as the Balancers).
+
+It picks a matching Seed Finder seed, shows it (Re-roll for another), and **Save next_seed.json** writes `{"seedFinderID", "everdark", "hidden"}` for Restager. In Chrome and Edge you can save straight into the Restager folder; other browsers download the file. The Nightlord is never hidden in this mode. Options with no matching seed are disabled.
+
+Source: `randomizer/` (React, Vite with vite-plugin-singlefile, vitest, Playwright). `pnpm test` runs the unit tests, `pnpm test:e2e` checks the built page over `file://` in Chrome.
+
 ## How it works
 
 Nightreign draws a map in two steps. First it picks a `MapPatternSet` row (one row per Nightlord and terrain) by weight: `weight` for regular expeditions, `chaosMatchWeight` for the Deep of Night. Then it picks a pattern within that row. Pattern IDs are numbered by a prefix sum of `patternCount` over the rows, and the website's IDs are exactly those pattern IDs. This was verified for all 520 maps; see [docs/RESEARCH.md](docs/RESEARCH.md).
@@ -102,6 +116,7 @@ Safety rules:
 ./build.sh          # tests + DLL + dist/Restager-<version>.zip
 ```
 
+* **All platforms:** Node 22+ and pnpm 10 for `randomizer.html`.
 * **Linux/WSL:** Rust stable, `rustup target add x86_64-pc-windows-gnu`, mingw-w64 (`apt install mingw-w64`), python3.
 * **Windows:** Rust stable (MSVC or GNU). `cargo build --release` gives `target/release/restager.dll`; rename it to `Restager.dll`. `build.sh` also runs in Git Bash.
 

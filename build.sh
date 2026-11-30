@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build and package Restager.
 #
-#   ./build.sh            run tests, build the Windows DLL, write dist/Restager-<version>.zip
+#   ./build.sh            run tests, build the Windows DLL and randomizer.html,
+#                         write dist/Restager-<version>.zip
 #   ./build.sh --no-test  skip the unit tests
 #
 # Works on Linux/WSL (cross-compiles with mingw-w64) and on Windows in Git Bash
@@ -31,10 +32,20 @@ else
   cargo build --release
 fi
 
+echo "== building randomizer.html"
+command -v pnpm >/dev/null || { echo "pnpm is required to build randomizer/ (see README)" >&2; exit 1; }
+(
+  cd randomizer
+  pnpm install --frozen-lockfile --silent
+  if (( run_tests )); then pnpm --silent test; fi
+  pnpm --silent build
+)
+
 echo "== packaging"
 out=dist/Restager
 rm -rf "$out" && mkdir -p "$out"
 cp "$dll" "$out/Restager.dll"
+cp randomizer/dist/index.html "$out/randomizer.html"
 cp package/next_seed.example.json package/README.txt package/Restager.me3.example package/Restager.ini "$out/"
 zip_path="dist/Restager-$version.zip"
 rm -f "$zip_path"

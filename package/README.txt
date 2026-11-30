@@ -29,6 +29,11 @@ USE
                "none": hide neither (the game never hides both)
   Only the host needs the mod in co-op.
 
+  randomizer.html: open it in your browser (double-click; Chrome or Edge
+  recommended). Choose a Nightlord (normal, Everdark or random), a map,
+  whether the map is hidden and whether the seed has a raid, then roll and
+  "Save next_seed.json" into this folder. Re-roll for another seed.
+
   After each expedition starts (about 45 seconds in), Restager\last_seed.json
   holds the map that was actually used (in Deep of Night also everdark
   and hidden). To replay it:
