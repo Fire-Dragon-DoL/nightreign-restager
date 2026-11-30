@@ -51,6 +51,8 @@ pub struct Controller {
     last_input_note: String,
     mutation_disabled: Option<String>,
     options: request::Options,
+    /// Everdark / hidden values of the current expedition, for last_seed.json.
+    rolled: request::Options,
 }
 
 fn field_value(r: &SetRow, f: Field) -> i32 {
@@ -73,6 +75,7 @@ impl Controller {
             last_input_note: String::new(),
             mutation_disabled: None,
             options: request::Options::default(),
+            rolled: request::Options::default(),
         }
     }
 
@@ -92,6 +95,11 @@ impl Controller {
         } else {
             request::Options::default()
         }
+    }
+
+    /// Record the Deep of Night values the expedition that just started uses.
+    pub fn set_rolled(&mut self, o: request::Options) {
+        self.rolled = o;
     }
 
     /// Stop changing game memory for the rest of the session (recording continues).
@@ -460,7 +468,7 @@ impl Controller {
                     Some(r) if r == id => format!("MATCHES requested {r}"),
                     Some(r) => format!("DOES NOT MATCH requested {r}"),
                 };
-                match files::write_atomic(&out, &request::render(&id)) {
+                match files::write_atomic(&out, &request::render(&id, &self.rolled)) {
                     Ok(()) => self.log(&format!(
                         "expedition map identified: {} ({verdict}); wrote {}",
                         entry.describe(),

@@ -45,6 +45,9 @@ static WANT_HIDDEN_LORD: AtomicU32 = AtomicU32::new(NONE);
 static OPTION_FIXES: AtomicU64 = AtomicU64::new(0);
 /// Last values the game rolled: Nightlord, everdark flag, hidden map, hidden Nightlord.
 static ROLLED: [AtomicU32; 4] = [const { AtomicU32::new(NONE) }; 4];
+/// Values the expedition will use after our changes: Nightlord, everdark flag,
+/// hidden map, hidden Nightlord (NONE: not rolled since the last clear).
+static FINAL: [AtomicU32; 4] = [const { AtomicU32::new(NONE) }; 4];
 /// Nightlords that have no Everdark version: Heolstor (Night Aspect), Straghess (Dreglord).
 const NO_EVERDARK: [u8; 2] = [7, 9];
 
@@ -139,11 +142,15 @@ unsafe fn fix_roll_out(ctx: &CONTEXT) -> (&'static str, u8, bool) {
         changed = true;
     }
     let dark_want = WANT_EVERDARK.load(Relaxed);
+    let mut dark_now = dark;
     if dark_want < NONE && now <= 9 && !NO_EVERDARK.contains(&now) && dark as u32 != dark_want {
         std::ptr::write_volatile(p_dark as *mut u8, dark_want as u8);
         OPTION_FIXES.fetch_add(1, Relaxed);
+        dark_now = dark_want as u8;
         changed = true;
     }
+    FINAL[0].store(now as u32, Relaxed);
+    FINAL[1].store(dark_now as u32, Relaxed);
     ("nightlord roll (value=nightlord; everdark flag follows)", lord, changed)
 }
 
@@ -157,10 +164,6 @@ unsafe fn fix_r12(
 ) -> (&'static str, u8, bool) {
     let cur = (ctx.R12 & 0xff) as u8;
     ROLLED[slot].store(cur as u32, Relaxed);
-    let w = want.load(Relaxed);
-    if w >= NONE || cur as u32 == w {
-        return (label, cur, false);
-    }
     // Frame at the exit block: 0x40 locals and five pushes below the return address.
     let (base, _) = super::guard::image();
     let ret = super::mem::read::<u64>(ctx.Rsp as usize + 0x68).unwrap_or(0);
@@ -168,6 +171,12 @@ unsafe fn fix_r12(
     if !from_setup {
         return ("modifier roll from elsewhere (kept)", cur, false);
     }
+    let w = want.load(Relaxed);
+    if w >= NONE || cur as u32 == w {
+        FINAL[slot].store(cur as u32, Relaxed);
+        return (label, cur, false);
+    }
+    FINAL[slot].store(w, Relaxed);
     ctx.R12 = (ctx.R12 & !0xff) | w as u64;
     OPTION_FIXES.fetch_add(1, Relaxed);
     (label, cur, true)
@@ -346,6 +355,22 @@ pub fn watched() -> Vec<usize> {
         .map(|i| ADDR[i].load(Relaxed))
         .filter(|&a| a != 0)
         .collect()
+}
+
+/// Forget the rolled values (a new departure is being prepared).
+pub fn clear_rolled() {
+    for v in ROLLED.iter().chain(FINAL.iter()) {
+        v.store(NONE, Relaxed);
+    }
+}
+
+/// Values the coming expedition uses (after our changes): Nightlord, everdark flag,
+/// hidden map, hidden Nightlord. None: not rolled since `clear_rolled`.
+pub fn final_values() -> [Option<u8>; 4] {
+    std::array::from_fn(|i| {
+        let v = FINAL[i].load(Relaxed);
+        (v < NONE).then_some(v as u8)
+    })
 }
 
 /// Hits per slot, field corrections, roll corrections, value last overwritten.

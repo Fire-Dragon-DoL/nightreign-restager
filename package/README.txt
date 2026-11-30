@@ -30,7 +30,8 @@ USE
   Only the host needs the mod in co-op.
 
   After each expedition starts (about 45 seconds in), Restager\last_seed.json
-  holds the map that was actually used. To replay it:
+  holds the map that was actually used (in Deep of Night also everdark,
+  hiddenMap and hiddenNightlord). To replay it:
       copy last_seed.json next_seed.json
 
   Edits made during an expedition apply to the next departure.

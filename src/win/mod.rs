@@ -350,6 +350,28 @@ struct NightlordForcer {
     /// Roll instructions verified for this exe (None until checked).
     rolls: Option<Vec<(usize, hwbp::Exec)>>,
     stats: (Vec<u64>, u64, u64),
+    last_phase: Option<crate::session::Phase>,
+    /// What the expedition that just started rolled, for last_seed.json.
+    snapshot: Option<crate::request::Options>,
+}
+
+/// Turn the final roll values into the options written to last_seed.json. Values
+/// other than 0/1 (and Everdark for Nightlords without one) are left out.
+fn rolled_options(v: [Option<u8>; 4]) -> crate::request::Options {
+    let b = |x: Option<u8>| match x {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    };
+    let everdark = match v[0] {
+        Some(n) if n <= 9 && n != 7 && n != 9 => b(v[1]),
+        _ => None,
+    };
+    crate::request::Options {
+        everdark,
+        hidden_map: b(v[2]),
+        hidden_nightlord: b(v[3]),
+    }
 }
 
 impl NightlordForcer {
@@ -500,9 +522,21 @@ impl NightlordForcer {
     ) {
         use crate::session::Phase;
         hwbp::set_want(want, opts.everdark, opts.hidden_map, opts.hidden_nightlord);
+        if self.last_phase != Some(phase) {
+            match phase {
+                Phase::Roundtable => hwbp::clear_rolled(),
+                Phase::Expedition => self.snapshot = Some(rolled_options(hwbp::final_values())),
+                _ => {}
+            }
+            self.last_phase = Some(phase);
+        }
         match phase {
-            Phase::Roundtable if want.is_some() => {
-                self.find(base);
+            // Always in the Roundtable: the roll breakpoints also record what the game
+            // rolls (for last_seed.json). The Nightlord field watch needs a request.
+            Phase::Roundtable => {
+                if want.is_some() {
+                    self.find(base);
+                }
                 let can = !self.objs.is_empty() || (!RECORD_ONLY && !self.rolls(base).is_empty());
                 if can && (!self.active || self.objs_changed()) {
                     let how = if self.confirmed {
@@ -881,6 +915,13 @@ fn run() {
         ctl.tick(&mut adapter, t);
         let want = game_nightlord(&mut adapter, ctl.requested_set());
         forcer.tick(base, phase, want, ctl.options());
+        if let Some(o) = forcer.snapshot.take() {
+            log(&format!(
+                "expedition rolled: {}",
+                if o.is_empty() { "no Deep of Night options".to_owned() } else { o.to_string() }
+            ));
+            ctl.set_rolled(o);
+        }
         std::thread::sleep(TICK);
     }
 }

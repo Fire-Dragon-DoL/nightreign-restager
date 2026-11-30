@@ -53,6 +53,7 @@ All files live **in the same folder as `Restager.dll`**, whatever the game's wor
   * `hiddenNightlord`: hide the Nightlord until the final day, or show it.
   * Anything other than `true`, `false` or `null` makes the whole file invalid (see the log).
 * Changes made during an expedition apply to the next departure. The current expedition is never touched.
+* In Deep of Night, `last_seed.json` also records `everdark`, `hiddenMap` and `hiddenNightlord` as the expedition used them, so copying it to `next_seed.json` replays the whole setup. Everdark is left out for Night Aspect and Dreglord.
 * `last_seed.json` is written once per expedition, about 45 seconds after it starts. It is written only if the observed map is unambiguous. Otherwise the file is **deleted** and the log says why, so an old ID is never mistaken for the current map.
 
 **Co-op (test build):** the guest's game follows the host's map. Since 0.20 the host also changes the Nightlord at the roll itself (Deep of Night), so the guest sees the same Nightlord without the mod (tested with 1112: the guest saw Balancers and the right map). Only the host needs Restager.

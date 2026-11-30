@@ -187,9 +187,18 @@ pub fn parse(bytes: &[u8], known: impl Fn(&str) -> bool) -> Result<Request, Reje
 }
 
 /// The output document, byte for byte.
-pub fn render(id: &str) -> String {
-    let mut s = serde_json::json!({ "seedFinderID": id }).to_string();
-    s.push('\n');
+pub fn render(id: &str, o: &Options) -> String {
+    let mut s = format!("{{\"seedFinderID\":{}", serde_json::Value::from(id));
+    for (k, v) in [
+        ("everdark", o.everdark),
+        ("hiddenMap", o.hidden_map),
+        ("hiddenNightlord", o.hidden_nightlord),
+    ] {
+        if let Some(b) = v {
+            s.push_str(&format!(",\"{k}\":{b}"));
+        }
+    }
+    s.push_str("}\n");
     s
 }
 
@@ -324,7 +333,22 @@ mod tests {
 
     #[test]
     fn render_round_trips() {
-        assert_eq!(render("000"), "{\"seedFinderID\":\"000\"}\n");
-        assert_eq!(p(render("1199").trim_end()), Ok("1199".into()));
+        let none = Options::default();
+        assert_eq!(render("000", &none), "{\"seedFinderID\":\"000\"}\n");
+        assert_eq!(p(render("1199", &none).trim_end()), Ok("1199".into()));
+        let some = Options {
+            everdark: Some(true),
+            hidden_map: None,
+            hidden_nightlord: Some(false),
+        };
+        let text = render("1112", &some);
+        assert_eq!(
+            text,
+            "{\"seedFinderID\":\"1112\",\"everdark\":true,\"hiddenNightlord\":false}\n"
+        );
+        assert_eq!(
+            parse(text.as_bytes(), |s| s == "1112"),
+            Ok(Request { id: "1112".into(), options: some })
+        );
     }
 }
