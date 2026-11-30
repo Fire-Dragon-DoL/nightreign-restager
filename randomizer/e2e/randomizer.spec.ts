@@ -61,3 +61,15 @@ test('shows when nothing matches', async ({ page }) => {
   // Libra on Crater has no raid seeds: the option says so and cannot be picked.
   await expect(page.locator('select[name=raid] option[value=yes]')).toBeDisabled();
 });
+
+test('copies the seed number and links to Seed Finder', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto(page_url);
+  const seed = (await page.getByTestId('seed').textContent()) ?? '';
+  await page.getByRole('button', { name: 'Copy seed number' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(seed);
+  await expect(page.getByRole('link', { name: /Seed Finder/ })).toHaveAttribute(
+    'href',
+    `https://nightreign-seed-finder.com/result/${seed}`,
+  );
+});

@@ -10,7 +10,9 @@ import {
   roll,
 } from '../core/roll.ts';
 import { eventLabel, MAPS, NIGHTLORDS, SEEDS } from '../core/seeds.ts';
+import { copyText } from '../storage/clipboard.ts';
 import { isAbortError, saveJson } from '../storage/save.ts';
+import { CheckIcon, CopyIcon } from './icons.tsx';
 
 type Field = keyof Choices;
 
@@ -70,6 +72,7 @@ export function App() {
     roll(SEEDS, DEFAULT_CHOICES, cryptoRng),
   );
   const [status, setStatus] = useState('');
+  const [copied, setCopied] = useState(false);
 
   const applied = effective(choices);
   const matching = useMemo(() => candidates(SEEDS, choices).length, [choices]);
@@ -77,6 +80,7 @@ export function App() {
   const reroll = useCallback((c: Choices) => {
     setResult(roll(SEEDS, c, cryptoRng));
     setStatus('');
+    setCopied(false);
   }, []);
 
   const change = (field: Field, value: string) => {
@@ -92,6 +96,16 @@ export function App() {
   const locked = (field: Field) =>
     (field === 'hiddenMap' && applied.hiddenMap !== choices.hiddenMap) ||
     (field === 'everdark' && applied.everdark !== choices.everdark);
+
+  const copy = async () => {
+    if (!result) return;
+    if (await copyText(result.seed.id)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } else {
+      setStatus('Could not copy: select the seed number and copy it by hand.');
+    }
+  };
 
   const save = async () => {
     if (!result) return;
@@ -157,6 +171,22 @@ export function App() {
             <div className="seed">
               <span>Seed</span>
               <strong data-testid="seed">{result.seed.id}</strong>
+              <button
+                type="button"
+                className="icon"
+                title="Copy seed number"
+                aria-label="Copy seed number"
+                onClick={copy}
+              >
+                {copied ? <CheckIcon /> : <CopyIcon />}
+              </button>
+              <a
+                href={`https://nightreign-seed-finder.com/result/${result.seed.id}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open on Seed Finder (spoilers)
+              </a>
             </div>
             <dl>
               <dt>Nightlord</dt>
@@ -180,13 +210,6 @@ export function App() {
               <button type="button" className="primary" onClick={save}>
                 Save {NEXT_SEED_FILE}
               </button>
-              <a
-                href={`https://nightreign-seed-finder.com/result/${result.seed.id}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                View on Seed Finder (spoilers)
-              </a>
             </div>
             {status && (
               <p className="status" role="status">
