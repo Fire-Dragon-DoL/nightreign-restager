@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { eventLabel, isRaid, MAPS, NIGHTLORDS, SEEDS } from './seeds.ts';
+import { EVENTS, eventKind, eventLabel, MAPS, NIGHTLORDS, SEEDS } from './seeds.ts';
 
 describe('seed catalogue', () => {
   it('holds every seed finder record', () => {
@@ -15,26 +15,20 @@ describe('seed catalogue', () => {
     expect(SEEDS.find((s) => s.id === '1112')).toMatchObject({ nightlord: 8, map: 3 });
   });
 
-  it('has raids for some combinations and not others', () => {
-    expect(SEEDS.some((s) => s.raid)).toBe(true);
-    expect(SEEDS.some((s) => !s.raid)).toBe(true);
+  it('names every special event in the catalogue', () => {
+    const names = new Set(EVENTS.map((e) => e.kind));
+    for (const s of SEEDS) if (s.kind) expect(names).toContain(s.kind);
+    for (const e of EVENTS) expect(SEEDS.some((s) => s.kind === e.kind)).toBe(true);
+    expect(SEEDS.some((s) => s.kind === '')).toBe(true);
   });
 });
 
 describe('events', () => {
-  it('recognises the five raids', () => {
-    for (const e of [
-      'augurraidDay1',
-      'balancersRaidDay1',
-      'caligoRaidDay2',
-      'fellomenDay2',
-      'gladiusRaidDay1',
-    ]) {
-      expect(isRaid(e)).toBe(true);
-    }
-    for (const e of ['', 'nighthordeDay2', 'libracurseDay1', 'frenzytower', 'mausoleum']) {
-      expect(isRaid(e)).toBe(false);
-    }
+  it('groups an event across its days', () => {
+    expect(eventKind('gladiusRaidDay1')).toBe('gladiusraid');
+    expect(eventKind('gladiusRaidDay2')).toBe('gladiusraid');
+    expect(eventKind('frenzytower')).toBe('frenzytower');
+    expect(eventKind('')).toBe('');
   });
 
   it('labels events', () => {

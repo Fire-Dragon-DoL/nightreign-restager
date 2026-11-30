@@ -7,7 +7,7 @@ A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
 IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-finder.com/), for example `000`, `042` or `1105`.
 
-> **Status: 1.0.2.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the hidden map and hidden Nightlord options work. Whether `"everdark"` changes the fight is not yet confirmed in game.
+> **Status: 1.1.0.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the hidden map and hidden Nightlord options work. Whether `"everdark"` changes the fight is not yet confirmed in game.
 
 ## Install
 
@@ -61,13 +61,13 @@ All files live **in the same folder as `Restager.dll`**, whatever the game's wor
 
 The zip includes `randomizer.html`, a single page that works offline: double-click it to open it from the mod folder (`file://`). Choose:
 
-* **Nightlord:** random or one of the ten;
+* **Nightlords:** tick the ones to pick from (all by default, one to fix it);
 * **Version:** random, normal or Everdark (always normal for Night Aspect and Dreglord);
 * **Map:** random, Normal, Mountaintop, Crater, Rotted Woods, Great Hollow or Noklateo;
-* **Hidden map:** random, yes or no (always no for Great Hollow);
-* **Raid:** random, yes or no (seeds whose special event is a Nightlord raid, such as the Balancers).
+* **Hidden map:** random (hidden 1 time in 7), yes or no (always no for Great Hollow);
+* **Special event:** random, none, or a specific one such as Balancers Raid or Meteor Strike. Random keeps the events as common as they are among the matching seeds.
 
-It picks a matching Seed Finder seed, shows it (Re-roll for another), and **Save next_seed.json** writes `{"seedFinderID", "everdark", "hidden"}` for Restager. In Chrome and Edge you can save straight into the Restager folder; other browsers download the file. The Nightlord is never hidden in this mode. Options with no matching seed are disabled.
+It picks a matching Seed Finder seed, shows it (Re-roll for another), and **Save next_seed.json** writes `{"seedFinderID", "everdark", "hidden"}` for Restager. In Chrome and Edge you can save straight into the Restager folder; other browsers download the file. The seed's details stay behind a Spoiler section; **Reveal Nightlord** and then **Reveal version** uncover them one step at a time. The Nightlord is never hidden in this mode. Options with no matching seed are disabled.
 
 Source: `randomizer/` (React, Vite with vite-plugin-singlefile, vitest, Playwright). `pnpm test` runs the unit tests, `pnpm test:e2e` checks the built page over `file://` in Chrome.
 

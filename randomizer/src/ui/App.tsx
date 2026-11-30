@@ -9,12 +9,12 @@ import {
   type Roll,
   roll,
 } from '../core/roll.ts';
-import { eventLabel, MAPS, NIGHTLORDS, SEEDS } from '../core/seeds.ts';
+import { EVENTS, eventLabel, MAPS, NIGHTLORDS, SEEDS } from '../core/seeds.ts';
 import { copyText } from '../storage/clipboard.ts';
 import { isAbortError, saveJson } from '../storage/save.ts';
 import { CheckIcon, CopyIcon } from './icons.tsx';
 
-type Field = keyof Choices;
+type Field = Exclude<keyof Choices, 'nightlords'>;
 
 interface Option {
   value: string;
@@ -28,10 +28,6 @@ const YES_NO: Option[] = [
 ];
 
 const OPTIONS: Record<Field, Option[]> = {
-  nightlord: [
-    { value: 'random', label: 'Random' },
-    ...NIGHTLORDS.map((n) => ({ value: String(n.id), label: `${n.name} (${n.title})` })),
-  ],
   everdark: [
     { value: 'random', label: 'Random' },
     { value: 'normal', label: 'Normal' },
@@ -42,22 +38,29 @@ const OPTIONS: Record<Field, Option[]> = {
     ...MAPS.map((m) => ({ value: String(m.id), label: m.name })),
   ],
   hiddenMap: YES_NO,
-  raid: YES_NO,
+  event: [
+    { value: 'random', label: 'Random' },
+    { value: 'none', label: 'None' },
+    ...EVENTS.map((e) => ({ value: e.kind, label: e.name })),
+  ],
 };
 
 const LABELS: Record<Field, string> = {
-  nightlord: 'Nightlord',
   everdark: 'Version',
   map: 'Map',
   hiddenMap: 'Hidden map',
-  raid: 'Raid',
+  event: 'Special event',
 };
 
-const FIELDS: Field[] = ['nightlord', 'everdark', 'map', 'hiddenMap', 'raid'];
+const FIELDS: Field[] = ['everdark', 'map', 'hiddenMap', 'event'];
+const ALL_NIGHTLORDS = NIGHTLORDS.map((n) => n.id);
+
+/** How much of the result the player has chosen to see before the spoiler. */
+type Reveal = 'none' | 'nightlord' | 'version';
 
 function parse(field: Field, value: string): Choices[Field] {
   if (value === 'random') return 'random';
-  if (field === 'nightlord' || field === 'map') return Number(value);
+  if (field === 'map') return Number(value);
   return value as Choices[Field];
 }
 
@@ -73,6 +76,7 @@ export function App() {
   );
   const [status, setStatus] = useState('');
   const [copied, setCopied] = useState(false);
+  const [reveal, setReveal] = useState<Reveal>('none');
 
   const applied = effective(choices);
   const matching = useMemo(() => candidates(SEEDS, choices).length, [choices]);
@@ -81,13 +85,25 @@ export function App() {
     setResult(roll(SEEDS, c, cryptoRng));
     setStatus('');
     setCopied(false);
+    setReveal('none');
   }, []);
 
-  const change = (field: Field, value: string) => {
-    const next = { ...choices, [field]: parse(field, value) } as Choices;
+  const update = (next: Choices) => {
     setChoices(next);
     reroll(next);
   };
+
+  const change = (field: Field, value: string) =>
+    update({ ...choices, [field]: parse(field, value) } as Choices);
+
+  const toggleNightlord = (id: number, on: boolean) =>
+    update({
+      ...choices,
+      nightlords: ALL_NIGHTLORDS.filter((n) => (n === id ? on : choices.nightlords.includes(n))),
+    });
+
+  /** Seeds left for this Nightlord alone with the other choices, to grey out dead ones. */
+  const countLord = (id: number) => candidates(SEEDS, { ...choices, nightlords: [id] }).length;
 
   /** Seeds left if `field` were set to `value`, for the option labels. */
   const countWith = (field: Field, value: string) =>
@@ -96,6 +112,8 @@ export function App() {
   const locked = (field: Field) =>
     (field === 'hiddenMap' && applied.hiddenMap !== choices.hiddenMap) ||
     (field === 'everdark' && applied.everdark !== choices.everdark);
+
+  const step = () => setReveal(reveal === 'none' ? 'nightlord' : 'version');
 
   const copy = async () => {
     if (!result) return;
@@ -132,6 +150,37 @@ export function App() {
       </header>
 
       <section className="choices" aria-label="Choices">
+        <fieldset className="nightlords">
+          <legend>
+            Nightlords to pick from
+            <button
+              type="button"
+              onClick={() => update({ ...choices, nightlords: ALL_NIGHTLORDS })}
+            >
+              All
+            </button>
+            <button type="button" onClick={() => update({ ...choices, nightlords: [] })}>
+              None
+            </button>
+          </legend>
+          {NIGHTLORDS.map((n) => {
+            const checked = choices.nightlords.includes(n.id);
+            const dead = countLord(n.id) === 0;
+            return (
+              <label key={n.id} className={dead ? 'dead' : undefined}>
+                <input
+                  type="checkbox"
+                  name="nightlord"
+                  value={n.id}
+                  checked={checked}
+                  disabled={dead && !checked}
+                  onChange={(e) => toggleNightlord(n.id, e.target.checked)}
+                />
+                {n.name} ({n.title}){dead ? ' (no seeds)' : ''}
+              </label>
+            );
+          })}
+        </fieldset>
         {FIELDS.map((field) => (
           <label key={field}>
             <span>{LABELS[field]}</span>
@@ -155,13 +204,15 @@ export function App() {
               <small>
                 {field === 'hiddenMap'
                   ? 'Great Hollow cannot hide its map.'
-                  : 'This Nightlord has no Everdark version.'}
+                  : 'None of the selected Nightlords has an Everdark version.'}
               </small>
             )}
           </label>
         ))}
         <p className="count" data-testid="matching">
-          {matching} matching seed{matching === 1 ? '' : 's'}
+          {choices.nightlords.length === 0
+            ? 'Select at least one Nightlord.'
+            : `${matching} matching seed${matching === 1 ? '' : 's'}`}
         </p>
       </section>
 
@@ -187,6 +238,19 @@ export function App() {
               >
                 Open on Seed Finder (spoilers)
               </a>
+            </div>
+            <div className="reveal">
+              {reveal !== 'version' && (
+                <button type="button" onClick={step}>
+                  {reveal === 'none' ? 'Reveal Nightlord' : 'Reveal version'}
+                </button>
+              )}
+              {reveal !== 'none' && (
+                <span data-testid="revealed">
+                  {nightlordName(result.seed.nightlord)}
+                  {reveal === 'version' ? (result.everdark ? ', Everdark' : ', normal') : ''}
+                </span>
+              )}
             </div>
             <details className="spoiler">
               <summary>Spoiler</summary>

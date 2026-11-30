@@ -3,7 +3,7 @@ import { nextSeedJson } from './nextSeed.ts';
 
 describe('next_seed.json', () => {
   it('matches the format Restager reads', () => {
-    const seed = { id: '1112', nightlord: 8, map: 3, event: '', raid: false };
+    const seed = { id: '1112', nightlord: 8, map: 3, event: '', kind: '' };
     expect(nextSeedJson({ seed, everdark: true, hiddenMap: false })).toBe(
       '{\n  "seedFinderID": "1112",\n  "everdark": true,\n  "hidden": "none"\n}\n',
     );

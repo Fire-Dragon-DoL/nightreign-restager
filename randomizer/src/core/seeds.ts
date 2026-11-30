@@ -43,9 +43,6 @@ export const MAPS: readonly MapType[] = [
   { id: 5, name: 'Noklateo', canHide: true },
 ];
 
-/** Events the seed finder counts as raids. */
-const RAID_EVENTS = ['augurraid', 'balancersraid', 'caligoraid', 'fellomen', 'gladiusraid'];
-
 /** Website event key ("gladiusRaidDay2") to a readable label ("Gladius Raid, day 2"). */
 const EVENT_NAMES: Record<string, string> = {
   augurraid: 'Augur Raid',
@@ -70,7 +67,8 @@ export interface Seed {
   map: number;
   /** Website special-event key, '' for none. */
   event: string;
-  raid: boolean;
+  /** The event without its day ("gladiusraid"), '' for none. */
+  kind: string;
 }
 
 interface CatalogueEntry {
@@ -80,17 +78,18 @@ interface CatalogueEntry {
   event?: string;
 }
 
-function eventBase(event: string): string {
+export function eventKind(event: string): string {
   return event.toLowerCase().replace(/day\d$/, '');
 }
 
-export function isRaid(event: string): boolean {
-  return RAID_EVENTS.includes(eventBase(event));
-}
+/** Every special event, by name, for the event choice. */
+export const EVENTS: readonly { kind: string; name: string }[] = Object.entries(EVENT_NAMES)
+  .map(([kind, name]) => ({ kind, name }))
+  .sort((a, b) => a.name.localeCompare(b.name));
 
 export function eventLabel(event: string): string {
   if (!event) return 'None';
-  const name = EVENT_NAMES[eventBase(event)] ?? event;
+  const name = EVENT_NAMES[eventKind(event)] ?? event;
   const day = /day(\d)$/i.exec(event)?.[1];
   return day ? `${name}, day ${day}` : name;
 }
@@ -101,7 +100,7 @@ export function toSeeds(entries: readonly CatalogueEntry[]): Seed[] {
     nightlord: e.nightlord,
     map: e.terrain,
     event: e.event ?? '',
-    raid: isRaid(e.event ?? ''),
+    kind: eventKind(e.event ?? ''),
   }));
 }
 
