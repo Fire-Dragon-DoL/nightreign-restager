@@ -30,7 +30,8 @@ USE
   Only the host needs the mod in co-op.
 
   randomizer.html: open it in your browser (double-click; Chrome or Edge
-  recommended). Tick the bosses to pick from (normal and Everdark versions;
+  recommended). Choose a Depth (Normal: equal chances; 1 to 5: the
+  game's Deep of Night odds), tick the bosses to pick from (normal and Everdark versions;
   All, None, Normals and Everdarks set the list), a map, whether the map
   is hidden and a special event, then
   "Save next_seed.json" into this folder. Re-roll for another seed. The

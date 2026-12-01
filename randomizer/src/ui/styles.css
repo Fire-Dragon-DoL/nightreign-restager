@@ -226,3 +226,10 @@ button.icon {
 .bosses legend {
   flex-wrap: wrap;
 }
+
+.chance {
+  margin-left: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
+}

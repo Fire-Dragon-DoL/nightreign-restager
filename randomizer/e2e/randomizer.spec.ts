@@ -129,3 +129,19 @@ test('reveals the Nightlord, then the version', async ({ page }) => {
   await page.getByRole('button', { name: 'Re-roll' }).click();
   await expect(page.getByTestId('revealed')).toHaveCount(0);
 });
+
+test('Depth uses the game odds and shows each boss chance', async ({ page }) => {
+  await page.goto(page_url);
+  await expect(page.getByTestId('chance-8')).toHaveText('5.6%'); // 1 in 18 at Normal
+  await page.selectOption('select[name=depth]', '3');
+  await expect(page.getByTestId('chance-8')).toHaveText('10.5%');
+  await expect(page.getByTestId('chance-8e')).toHaveText('5.6%');
+  await expect(page.getByTestId('chance-9')).toHaveText('11.3%');
+  await page.selectOption('select[name=depth]', '1');
+  await expect(page.getByTestId('chance-0e')).toHaveText('0.0%');
+  await expect(page.getByTestId('chance-0')).toHaveText('10.1%');
+  for (let i = 0; i < 10; i++) {
+    await page.getByRole('button', { name: 'Re-roll' }).click();
+    await expect(page.getByTestId('json')).toContainText('"everdark": false');
+  }
+});

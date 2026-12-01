@@ -27,6 +27,37 @@ export const NIGHTLORDS: readonly Nightlord[] = [
 ];
 
 /** A Nightlord in one version: what the player ticks in the boss list. */
+/**
+ * Deep of Night boss weights (Nightreign + The Forsaken Hollows 1.03.2, from
+ * the community "Deep of Night Nightlord Chances w/ DLC Nightlords" sheet).
+ * Each Nightlord has a base weight; at Depth 2+ a share of it goes to the
+ * Everdark version. Night Aspect and Dreglord keep their whole weight.
+ */
+export const DEPTH_WEIGHT: Readonly<Record<number, number>> = {
+  0: 25, // Gladius
+  1: 25, // Adel
+  2: 25, // Gnoster
+  3: 12.5, // Maris
+  4: 25, // Libra
+  5: 25, // Fulghor
+  6: 25, // Caligo
+  7: 17.5, // Heolstor
+  8: 40, // Harmonia
+  9: 28, // Straghess
+};
+
+/** Share of a Nightlord's weight that goes to its Everdark version, by Depth. */
+export const EVERDARK_SHARE: Readonly<Record<number, number>> = {
+  1: 0,
+  2: 0.2,
+  3: 0.35,
+  4: 0.5,
+  5: 0.5,
+};
+
+export const DEPTHS = [1, 2, 3, 4, 5] as const;
+export type Depth = (typeof DEPTHS)[number];
+
 export interface Boss {
   /** "0" for normal Gladius, "0e" for Everdark Gladius. */
   key: string;
@@ -124,3 +155,11 @@ export function toSeeds(entries: readonly CatalogueEntry[]): Seed[] {
 }
 
 export const SEEDS: readonly Seed[] = toSeeds(catalogue.patterns);
+
+/** How often the game rolls this boss at a Depth, relative to the others. */
+export function bossWeight(b: Pick<Boss, 'nightlord' | 'everdark'>, depth: Depth): number {
+  const w = DEPTH_WEIGHT[b.nightlord] ?? 0;
+  if (!NIGHTLORDS[b.nightlord]?.everdark) return b.everdark ? 0 : w;
+  const share = EVERDARK_SHARE[depth] ?? 0;
+  return w * (b.everdark ? share : 1 - share);
+}

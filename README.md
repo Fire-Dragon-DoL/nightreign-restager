@@ -7,7 +7,7 @@ A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
 IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-finder.com/), for example `000`, `042` or `1105`.
 
-> **Status: 1.2.0.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the `"everdark"`, hidden map and hidden Nightlord options all work.
+> **Status: 1.3.0.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the `"everdark"`, hidden map and hidden Nightlord options all work.
 
 ## Install
 
@@ -61,7 +61,8 @@ All files live **in the same folder as `Restager.dll`**, whatever the game's wor
 
 The zip includes `randomizer.html`, a single page that works offline: double-click it to open it from the mod folder (`file://`). Choose:
 
-* **Bosses:** tick the ones to pick from, each Nightlord in its normal and Everdark version (Night Aspect and Dreglord have no Everdark). **All**, **None**, **Normals** and **Everdarks** set the list in one click; every ticked boss has the same chance;
+* **Depth:** Normal gives every ticked boss the same chance; Depth 1 to 5 uses the game's Deep of Night odds for that Depth (Everdark bosses from Depth 2), from the community sheet for Nightreign + The Forsaken Hollows 1.03.2. Each ticked boss shows its chance;
+* **Bosses:** tick the ones to pick from, each Nightlord in its normal and Everdark version (Night Aspect and Dreglord have no Everdark). **All**, **None**, **Normals** and **Everdarks** set the list in one click;
 * **Map:** random, Normal, Mountaintop, Crater, Rotted Woods, Great Hollow or Noklateo;
 * **Hidden map:** random (hidden 1 time in 7), yes or no (always no for Great Hollow);
 * **Special event:** random, none, or a specific one such as Balancers Raid or Meteor Strike. Random keeps the events as common as they are among the matching seeds.

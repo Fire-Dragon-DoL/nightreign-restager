@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { NEXT_SEED_FILE, nextSeedJson } from '../core/nextSeed.ts';
 import {
+  bossChances,
   type Choices,
   candidates,
   cryptoRng,
@@ -8,11 +9,14 @@ import {
   effective,
   type Roll,
   roll,
+  weightOf,
 } from '../core/roll.ts';
 import {
   BOSSES,
   type Boss,
   bossName,
+  DEPTHS,
+  type Depth,
   EVENTS,
   eventLabel,
   MAPS,
@@ -37,6 +41,10 @@ const YES_NO: Option[] = [
 ];
 
 const OPTIONS: Record<Field, Option[]> = {
+  depth: [
+    { value: 'normal', label: 'Normal (equal chances)' },
+    ...DEPTHS.map((d) => ({ value: String(d), label: `Depth ${d}` })),
+  ],
   map: [
     { value: 'random', label: 'Random' },
     ...MAPS.map((m) => ({ value: String(m.id), label: m.name })),
@@ -50,12 +58,13 @@ const OPTIONS: Record<Field, Option[]> = {
 };
 
 const LABELS: Record<Field, string> = {
+  depth: 'Depth',
   map: 'Map',
   hiddenMap: 'Hidden map',
   event: 'Special event',
 };
 
-const FIELDS: Field[] = ['map', 'hiddenMap', 'event'];
+const FIELDS: Field[] = ['depth', 'map', 'hiddenMap', 'event'];
 
 const PRESETS: { label: string; keep: (b: Boss) => boolean }[] = [
   { label: 'All', keep: () => true },
@@ -70,6 +79,7 @@ type Reveal = 'none' | 'nightlord' | 'version';
 function parse(field: Field, value: string): Choices[Field] {
   if (value === 'random') return 'random';
   if (field === 'map') return Number(value);
+  if (field === 'depth') return value === 'normal' ? 'normal' : (Number(value) as Depth);
   return value as Choices[Field];
 }
 
@@ -113,12 +123,37 @@ export function App() {
 
   /** Seeds left for this boss alone with the other choices, to grey out dead ones. */
   const countBoss = (key: string) => candidates(SEEDS, { ...choices, bosses: [key] }).length;
+  const chances = useMemo(() => bossChances(SEEDS, choices), [choices]);
+  const absent = (b: Boss) => weightOf(b, choices) === 0;
 
   /** Seeds left if `field` were set to `value`, for the option labels. */
   const countWith = (field: Field, value: string) =>
     candidates(SEEDS, { ...choices, [field]: parse(field, value) } as Choices).length;
 
   const locked = (field: Field) => field === 'hiddenMap' && applied.hiddenMap !== choices.hiddenMap;
+
+  const renderField = (field: Field) => (
+    <label key={field}>
+      <span>{LABELS[field]}</span>
+      <select
+        name={field}
+        value={String(applied[field])}
+        disabled={locked(field)}
+        onChange={(e) => change(field, e.target.value)}
+      >
+        {OPTIONS[field].map((o) => {
+          const n = countWith(field, o.value);
+          return (
+            <option key={o.value} value={o.value} disabled={n === 0}>
+              {o.label}
+              {n === 0 ? ' (no seeds)' : ''}
+            </option>
+          );
+        })}
+      </select>
+      {locked(field) && <small>Great Hollow cannot hide its map.</small>}
+    </label>
+  );
 
   const step = () => setReveal(reveal === 'none' ? 'nightlord' : 'version');
 
@@ -157,6 +192,7 @@ export function App() {
       </header>
 
       <section className="choices" aria-label="Choices">
+        {renderField('depth')}
         <fieldset className="bosses">
           <legend>
             Bosses to pick from
@@ -168,7 +204,8 @@ export function App() {
           </legend>
           {BOSSES.map((b) => {
             const checked = choices.bosses.includes(b.key);
-            const dead = countBoss(b.key) === 0;
+            const dead = absent(b) || countBoss(b.key) === 0;
+            const chance = chances.get(b.key);
             return (
               <label
                 key={b.key}
@@ -186,33 +223,17 @@ export function App() {
                   onChange={(e) => toggleBoss(b.key, e.target.checked)}
                 />
                 {bossName(b)}
-                {dead ? ' (no seeds)' : ''}
+                {dead && !absent(b) ? ' (no seeds)' : ''}
+                {checked && (chance !== undefined || absent(b)) && (
+                  <span className="chance" data-testid={`chance-${b.key}`}>
+                    {((chance ?? 0) * 100).toFixed(1)}%
+                  </span>
+                )}
               </label>
             );
           })}
         </fieldset>
-        {FIELDS.map((field) => (
-          <label key={field}>
-            <span>{LABELS[field]}</span>
-            <select
-              name={field}
-              value={String(applied[field])}
-              disabled={locked(field)}
-              onChange={(e) => change(field, e.target.value)}
-            >
-              {OPTIONS[field].map((o) => {
-                const n = countWith(field, o.value);
-                return (
-                  <option key={o.value} value={o.value} disabled={n === 0}>
-                    {o.label}
-                    {n === 0 ? ' (no seeds)' : ''}
-                  </option>
-                );
-              })}
-            </select>
-            {locked(field) && <small>Great Hollow cannot hide its map.</small>}
-          </label>
-        ))}
+        {FIELDS.slice(1).map(renderField)}
         <p className="count" data-testid="matching">
           {choices.bosses.length === 0
             ? 'Select at least one boss.'
