@@ -26,6 +26,25 @@ export const NIGHTLORDS: readonly Nightlord[] = [
   { id: 9, name: 'Straghess', title: 'Dreglord', everdark: false },
 ];
 
+/** A Nightlord in one version: what the player ticks in the boss list. */
+export interface Boss {
+  /** "0" for normal Gladius, "0e" for Everdark Gladius. */
+  key: string;
+  nightlord: number;
+  everdark: boolean;
+}
+
+export const BOSSES: readonly Boss[] = NIGHTLORDS.flatMap((n) => [
+  { key: String(n.id), nightlord: n.id, everdark: false },
+  ...(n.everdark ? [{ key: `${n.id}e`, nightlord: n.id, everdark: true }] : []),
+]);
+
+export function bossName(b: Pick<Boss, 'nightlord' | 'everdark'>): string {
+  const n = NIGHTLORDS[b.nightlord];
+  if (!n) return '?';
+  return `${b.everdark ? 'Everdark ' : ''}${n.name} (${n.title})`;
+}
+
 export interface MapType {
   /** Terrain index used by the catalogue (0..5). */
   id: number;

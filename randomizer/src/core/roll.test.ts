@@ -9,7 +9,7 @@ import {
   roll,
 } from './roll.ts';
 import type { Seed } from './seeds.ts';
-import { SEEDS } from './seeds.ts';
+import { BOSSES, SEEDS } from './seeds.ts';
 
 /** Deterministic generator for tests (mulberry32). */
 function seeded(n: number): Rng {
@@ -29,7 +29,7 @@ describe('roll', () => {
   it('respects fixed choices', () => {
     const rng = seeded(1);
     for (let i = 0; i < 200; i++) {
-      const r = roll(SEEDS, choices({ nightlords: [8], map: 3, event: 'none' }), rng);
+      const r = roll(SEEDS, choices({ bosses: ['8'], map: 3, event: 'none' }), rng);
       expect(r).toBeDefined();
       expect(r?.seed).toMatchObject({ nightlord: 8, map: 3, kind: '' });
     }
@@ -38,7 +38,7 @@ describe('roll', () => {
   it('returns undefined when nothing matches', () => {
     const none: Seed[] = [{ id: '000', nightlord: 0, map: 0, event: '', kind: '' }];
     expect(roll(none, choices({ event: 'frenzytower' }), seeded(2))).toBeUndefined();
-    expect(roll(none, choices({ nightlords: [1] }), seeded(2))).toBeUndefined();
+    expect(roll(none, choices({ bosses: ['1', '1e'] }), seeded(2))).toBeUndefined();
   });
 
   it('never hides the Great Hollow map', () => {
@@ -63,32 +63,21 @@ describe('roll', () => {
   });
 
   it('never makes Night Aspect or Dreglord Everdark', () => {
-    const rng = seeded(5);
-    for (const nightlord of [7, 9]) {
-      for (let i = 0; i < 100; i++) {
-        expect(
-          roll(SEEDS, choices({ nightlords: [nightlord], everdark: 'everdark' }), rng)?.everdark,
-        ).toBe(false);
-      }
-    }
-    // A random Nightlord with Everdark requested skips them.
-    for (let i = 0; i < 200; i++) {
-      const r = roll(SEEDS, choices({ everdark: 'everdark' }), rng);
-      expect(r?.everdark).toBe(true);
-      expect([7, 9]).not.toContain(r?.seed.nightlord);
-    }
+    expect(BOSSES.filter((b) => b.everdark).map((b) => b.nightlord)).not.toContain(7);
+    expect(BOSSES.filter((b) => b.everdark).map((b) => b.nightlord)).not.toContain(9);
+    expect(BOSSES).toHaveLength(18);
   });
 
-  it('applies fixed everdark and hidden choices', () => {
+  it('applies the version of the picked boss', () => {
     const rng = seeded(6);
-    const r = roll(SEEDS, choices({ nightlords: [0], everdark: 'normal', hiddenMap: 'no' }), rng);
-    expect(r).toMatchObject({ everdark: false, hiddenMap: false });
-    const s = roll(
-      SEEDS,
-      choices({ nightlords: [0], everdark: 'everdark', map: 0, hiddenMap: 'yes' }),
-      rng,
-    );
+    for (let i = 0; i < 100; i++) {
+      expect(roll(SEEDS, choices({ bosses: ['0'] }), rng)).toMatchObject({ everdark: false });
+      expect(roll(SEEDS, choices({ bosses: ['0e'] }), rng)).toMatchObject({ everdark: true });
+    }
+    const s = roll(SEEDS, choices({ bosses: ['0e'], map: 0, hiddenMap: 'yes' }), rng);
     expect(s).toMatchObject({ everdark: true, hiddenMap: true });
+    const r = roll(SEEDS, choices({ bosses: ['0'], hiddenMap: 'no' }), rng);
+    expect(r?.hiddenMap).toBe(false);
   });
 
   it('gives every Nightlord and every map an equal chance when random', () => {
@@ -103,18 +92,20 @@ describe('roll', () => {
       maps.set(r.seed.map, (maps.get(r.seed.map) ?? 0) + 1);
     }
     expect(lords.size).toBe(10);
+    // 18 bosses: Night Aspect and Dreglord have one version, the others two.
+    expect(Math.abs((lords.get(7) ?? 0) - n / 18)).toBeLessThan(n * 0.02);
+    expect(Math.abs((lords.get(0) ?? 0) - (2 * n) / 18)).toBeLessThan(n * 0.02);
     expect(maps.size).toBe(6);
-    for (const count of lords.values()) expect(Math.abs(count - n / 10)).toBeLessThan(n * 0.02);
     for (const count of maps.values()) expect(Math.abs(count - n / 6)).toBeLessThan(n * 0.02);
   });
 
-  it('randomises everdark half the time and the hidden map once in seven', () => {
+  it('picks each version half the time when both are ticked, and hides the map once in seven', () => {
     const rng = seeded(8);
     let dark = 0;
     let hidden = 0;
     const n = 4000;
     for (let i = 0; i < n; i++) {
-      const r = roll(SEEDS, choices({ nightlords: [0], map: 0 }), rng);
+      const r = roll(SEEDS, choices({ bosses: ['0', '0e'], map: 0 }), rng);
       if (r?.everdark) dark++;
       if (r?.hiddenMap) hidden++;
     }
@@ -122,32 +113,26 @@ describe('roll', () => {
     expect(Math.abs(hidden - n / HIDDEN_MAP_ODDS)).toBeLessThan(n * 0.03);
   });
 
-  it('picks only among the selected Nightlords, each equally', () => {
+  it('picks only among the ticked bosses, each equally', () => {
     const rng = seeded(9);
-    const pool = [4, 3, 0];
-    const lords = new Map<number, number>();
-    const n = 6000;
+    const ticked = ['4', '3e', '0e', '7'];
+    const got = new Map<string, number>();
+    const n = 8000;
     for (let i = 0; i < n; i++) {
-      const r = roll(SEEDS, choices({ nightlords: pool }), rng);
+      const r = roll(SEEDS, choices({ bosses: ticked }), rng);
       if (!r) throw new Error('no roll');
-      lords.set(r.seed.nightlord, (lords.get(r.seed.nightlord) ?? 0) + 1);
+      const key = `${r.seed.nightlord}${r.everdark ? 'e' : ''}`;
+      got.set(key, (got.get(key) ?? 0) + 1);
     }
-    expect([...lords.keys()].sort()).toEqual([0, 3, 4]);
-    for (const count of lords.values()) expect(Math.abs(count - n / 3)).toBeLessThan(n * 0.03);
+    expect([...got.keys()].sort()).toEqual([...ticked].sort());
+    for (const count of got.values()) expect(Math.abs(count - n / 4)).toBeLessThan(n * 0.03);
   });
 
-  it('forces normal only when no selected Nightlord has an Everdark version', () => {
-    expect(effective(choices({ nightlords: [7, 9], everdark: 'everdark' })).everdark).toBe(
-      'normal',
-    );
-    expect(effective(choices({ nightlords: [7, 0], everdark: 'everdark' })).everdark).toBe(
-      'everdark',
-    );
+  it('skips ticked bosses with no matching seed', () => {
+    const none: Seed[] = [{ id: '000', nightlord: 0, map: 0, event: '', kind: '' }];
     const rng = seeded(10);
-    for (let i = 0; i < 200; i++) {
-      expect(
-        roll(SEEDS, choices({ nightlords: [7, 0], everdark: 'everdark' }), rng)?.seed.nightlord,
-      ).toBe(0);
+    for (let i = 0; i < 50; i++) {
+      expect(roll(none, choices({ bosses: ['1', '0e'] }), rng)).toMatchObject({ everdark: true });
     }
   });
 
@@ -159,7 +144,7 @@ describe('roll', () => {
     }
   });
 
-  it('matches nothing with no Nightlord selected', () => {
-    expect(roll(SEEDS, choices({ nightlords: [] }), seeded(11))).toBeUndefined();
+  it('matches nothing with no boss ticked', () => {
+    expect(roll(SEEDS, choices({ bosses: [] }), seeded(11))).toBeUndefined();
   });
 });

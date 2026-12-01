@@ -167,10 +167,10 @@ button.icon {
   color: var(--muted);
 }
 
-.nightlords {
+.bosses {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: 1fr 1fr;
   gap: 6px 16px;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -178,7 +178,7 @@ button.icon {
   padding: 10px 12px 12px;
 }
 
-.nightlords legend {
+.bosses legend {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -187,19 +187,19 @@ button.icon {
   color: var(--muted);
 }
 
-.nightlords legend button {
+.bosses legend button {
   padding: 2px 10px;
   font-size: 0.85rem;
 }
 
-.nightlords label {
+.bosses label {
   display: flex;
   flex-direction: row;
   align-items: center;
   gap: 8px;
 }
 
-.nightlords label.dead {
+.bosses label.dead {
   color: var(--muted);
 }
 
@@ -213,4 +213,16 @@ button.icon {
 
 .reveal span {
   font-size: 1.1rem;
+}
+
+.bosses label.normal {
+  grid-column: 1;
+}
+
+.bosses label.everdark {
+  grid-column: 2;
+}
+
+.bosses legend {
+  flex-wrap: wrap;
 }

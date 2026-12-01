@@ -30,8 +30,9 @@ USE
   Only the host needs the mod in co-op.
 
   randomizer.html: open it in your browser (double-click; Chrome or Edge
-  recommended). Tick the Nightlords to pick from, choose normal, Everdark or
-  random, a map, whether the map is hidden and a special event, then
+  recommended). Tick the bosses to pick from (normal and Everdark versions;
+  All, None, Normals and Everdarks set the list), a map, whether the map
+  is hidden and a special event, then
   "Save next_seed.json" into this folder. Re-roll for another seed. The
   details stay behind "Spoiler"; "Reveal Nightlord" and "Reveal version"
   uncover them one step at a time.

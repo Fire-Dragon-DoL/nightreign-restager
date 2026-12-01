@@ -20,10 +20,9 @@ test('rolls a matching seed and saves next_seed.json over file://', async ({ pag
   });
   await page.goto(page_url);
 
-  await page.getByRole('button', { name: 'None' }).click();
-  await page.getByLabel('Harmonia (Balancers)').check();
+  await page.getByRole('button', { name: 'None', exact: true }).click();
+  await page.getByLabel('Everdark Harmonia (Balancers)').check();
   await page.selectOption('select[name=map]', '3');
-  await page.selectOption('select[name=everdark]', 'everdark');
   await page.selectOption('select[name=hiddenMap]', 'yes');
   await page.selectOption('select[name=event]', 'none');
   await expect(page.getByTestId('nightlord')).toHaveText('Harmonia (Balancers), Everdark');
@@ -57,8 +56,8 @@ test('Great Hollow forces the map to stay visible', async ({ page }) => {
 
 test('shows when nothing matches', async ({ page }) => {
   await page.goto(page_url);
-  await page.getByRole('button', { name: 'None' }).click();
-  await page.getByLabel('Libra (Equilibrious Beast)').check();
+  await page.getByRole('button', { name: 'None', exact: true }).click();
+  await page.getByLabel('Libra (Equilibrious Beast)', { exact: true }).check();
   await page.selectOption('select[name=map]', '2');
   // Libra on Crater has no Balancers Raid seeds: the option says so and cannot be picked.
   await expect(page.locator('select[name=event] option[value=balancersraid]')).toBeDisabled();
@@ -86,24 +85,40 @@ test('keeps the seed details behind a spoiler', async ({ page }) => {
   await expect(page.getByTestId('nightlord')).toBeVisible();
 });
 
-test('picks among the checked Nightlords only', async ({ page }) => {
+test('picks among the checked bosses only', async ({ page }) => {
   await page.goto(page_url);
-  await page.getByRole('button', { name: 'None' }).click();
-  await expect(page.getByTestId('matching')).toHaveText('Select at least one Nightlord.');
-  await page.getByLabel('Libra (Equilibrious Beast)').check();
-  await page.getByLabel('Maris (Augur)').check();
-  await page.getByLabel('Gladius (Tricephalos)').check();
+  await page.getByRole('button', { name: 'None', exact: true }).click();
+  await expect(page.getByTestId('matching')).toHaveText('Select at least one boss.');
+  await page.getByLabel('Libra (Equilibrious Beast)', { exact: true }).check();
+  await page.getByLabel('Everdark Maris (Augur)').check();
+  await page.getByLabel('Everdark Gladius (Tricephalos)').check();
   for (let i = 0; i < 15; i++) {
     await page.getByRole('button', { name: 'Re-roll' }).click();
-    await expect(page.getByTestId('nightlord')).toHaveText(/^(Libra|Maris|Gladius) /);
+    await expect(page.getByTestId('nightlord')).toHaveText(
+      /^(Libra \(Equilibrious Beast\)|Maris \(Augur\), Everdark|Gladius \(Tricephalos\), Everdark)$/,
+    );
+  }
+});
+
+test('Normals and Everdarks tick one version of every boss', async ({ page }) => {
+  await page.goto(page_url);
+  await expect(page.locator('input[name=boss]')).toHaveCount(18);
+  await page.getByRole('button', { name: 'Everdarks' }).click();
+  await expect(page.locator('input[name=boss]:checked')).toHaveCount(8);
+  await expect(page.getByLabel('Heolstor (Night Aspect)')).not.toBeChecked();
+  await page.getByRole('button', { name: 'Normals' }).click();
+  await expect(page.locator('input[name=boss]:checked')).toHaveCount(10);
+  await expect(page.getByLabel('Everdark Gladius (Tricephalos)')).not.toBeChecked();
+  for (let i = 0; i < 10; i++) {
+    await page.getByRole('button', { name: 'Re-roll' }).click();
+    await expect(page.getByTestId('json')).toContainText('"everdark": false');
   }
 });
 
 test('reveals the Nightlord, then the version', async ({ page }) => {
   await page.goto(page_url);
-  await page.getByRole('button', { name: 'None' }).click();
-  await page.getByLabel('Fulghor (Darkdrift Knight)').check();
-  await page.selectOption('select[name=everdark]', 'everdark');
+  await page.getByRole('button', { name: 'None', exact: true }).click();
+  await page.getByLabel('Everdark Fulghor (Darkdrift Knight)').check();
   await expect(page.getByTestId('revealed')).toHaveCount(0);
   await page.getByRole('button', { name: 'Reveal Nightlord' }).click();
   await expect(page.getByTestId('revealed')).toHaveText('Fulghor (Darkdrift Knight)');

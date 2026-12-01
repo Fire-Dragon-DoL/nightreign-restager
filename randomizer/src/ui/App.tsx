@@ -9,12 +9,21 @@ import {
   type Roll,
   roll,
 } from '../core/roll.ts';
-import { EVENTS, eventLabel, MAPS, NIGHTLORDS, SEEDS } from '../core/seeds.ts';
+import {
+  BOSSES,
+  type Boss,
+  bossName,
+  EVENTS,
+  eventLabel,
+  MAPS,
+  NIGHTLORDS,
+  SEEDS,
+} from '../core/seeds.ts';
 import { copyText } from '../storage/clipboard.ts';
 import { isAbortError, saveJson } from '../storage/save.ts';
 import { CheckIcon, CopyIcon } from './icons.tsx';
 
-type Field = Exclude<keyof Choices, 'nightlords'>;
+type Field = Exclude<keyof Choices, 'bosses'>;
 
 interface Option {
   value: string;
@@ -28,11 +37,6 @@ const YES_NO: Option[] = [
 ];
 
 const OPTIONS: Record<Field, Option[]> = {
-  everdark: [
-    { value: 'random', label: 'Random' },
-    { value: 'normal', label: 'Normal' },
-    { value: 'everdark', label: 'Everdark' },
-  ],
   map: [
     { value: 'random', label: 'Random' },
     ...MAPS.map((m) => ({ value: String(m.id), label: m.name })),
@@ -46,14 +50,19 @@ const OPTIONS: Record<Field, Option[]> = {
 };
 
 const LABELS: Record<Field, string> = {
-  everdark: 'Version',
   map: 'Map',
   hiddenMap: 'Hidden map',
   event: 'Special event',
 };
 
-const FIELDS: Field[] = ['everdark', 'map', 'hiddenMap', 'event'];
-const ALL_NIGHTLORDS = NIGHTLORDS.map((n) => n.id);
+const FIELDS: Field[] = ['map', 'hiddenMap', 'event'];
+
+const PRESETS: { label: string; keep: (b: Boss) => boolean }[] = [
+  { label: 'All', keep: () => true },
+  { label: 'None', keep: () => false },
+  { label: 'Normals', keep: (b) => !b.everdark },
+  { label: 'Everdarks', keep: (b) => b.everdark },
+];
 
 /** How much of the result the player has chosen to see before the spoiler. */
 type Reveal = 'none' | 'nightlord' | 'version';
@@ -96,22 +105,20 @@ export function App() {
   const change = (field: Field, value: string) =>
     update({ ...choices, [field]: parse(field, value) } as Choices);
 
-  const toggleNightlord = (id: number, on: boolean) =>
-    update({
-      ...choices,
-      nightlords: ALL_NIGHTLORDS.filter((n) => (n === id ? on : choices.nightlords.includes(n))),
-    });
+  const setBosses = (keep: (b: Boss) => boolean) =>
+    update({ ...choices, bosses: BOSSES.filter(keep).map((b) => b.key) });
 
-  /** Seeds left for this Nightlord alone with the other choices, to grey out dead ones. */
-  const countLord = (id: number) => candidates(SEEDS, { ...choices, nightlords: [id] }).length;
+  const toggleBoss = (key: string, on: boolean) =>
+    setBosses((b) => (b.key === key ? on : choices.bosses.includes(b.key)));
+
+  /** Seeds left for this boss alone with the other choices, to grey out dead ones. */
+  const countBoss = (key: string) => candidates(SEEDS, { ...choices, bosses: [key] }).length;
 
   /** Seeds left if `field` were set to `value`, for the option labels. */
   const countWith = (field: Field, value: string) =>
     candidates(SEEDS, { ...choices, [field]: parse(field, value) } as Choices).length;
 
-  const locked = (field: Field) =>
-    (field === 'hiddenMap' && applied.hiddenMap !== choices.hiddenMap) ||
-    (field === 'everdark' && applied.everdark !== choices.everdark);
+  const locked = (field: Field) => field === 'hiddenMap' && applied.hiddenMap !== choices.hiddenMap;
 
   const step = () => setReveal(reveal === 'none' ? 'nightlord' : 'version');
 
@@ -150,33 +157,36 @@ export function App() {
       </header>
 
       <section className="choices" aria-label="Choices">
-        <fieldset className="nightlords">
+        <fieldset className="bosses">
           <legend>
-            Nightlords to pick from
-            <button
-              type="button"
-              onClick={() => update({ ...choices, nightlords: ALL_NIGHTLORDS })}
-            >
-              All
-            </button>
-            <button type="button" onClick={() => update({ ...choices, nightlords: [] })}>
-              None
-            </button>
+            Bosses to pick from
+            {PRESETS.map((p) => (
+              <button key={p.label} type="button" onClick={() => setBosses(p.keep)}>
+                {p.label}
+              </button>
+            ))}
           </legend>
-          {NIGHTLORDS.map((n) => {
-            const checked = choices.nightlords.includes(n.id);
-            const dead = countLord(n.id) === 0;
+          {BOSSES.map((b) => {
+            const checked = choices.bosses.includes(b.key);
+            const dead = countBoss(b.key) === 0;
             return (
-              <label key={n.id} className={dead ? 'dead' : undefined}>
+              <label
+                key={b.key}
+                className={[b.everdark ? 'everdark' : 'normal', dead ? 'dead' : '']
+                  .filter(Boolean)
+                  .join(' ')}
+                style={{ gridRow: b.nightlord + 1 }}
+              >
                 <input
                   type="checkbox"
-                  name="nightlord"
-                  value={n.id}
+                  name="boss"
+                  value={b.key}
                   checked={checked}
                   disabled={dead && !checked}
-                  onChange={(e) => toggleNightlord(n.id, e.target.checked)}
+                  onChange={(e) => toggleBoss(b.key, e.target.checked)}
                 />
-                {n.name} ({n.title}){dead ? ' (no seeds)' : ''}
+                {bossName(b)}
+                {dead ? ' (no seeds)' : ''}
               </label>
             );
           })}
@@ -200,18 +210,12 @@ export function App() {
                 );
               })}
             </select>
-            {locked(field) && (
-              <small>
-                {field === 'hiddenMap'
-                  ? 'Great Hollow cannot hide its map.'
-                  : 'None of the selected Nightlords has an Everdark version.'}
-              </small>
-            )}
+            {locked(field) && <small>Great Hollow cannot hide its map.</small>}
           </label>
         ))}
         <p className="count" data-testid="matching">
-          {choices.nightlords.length === 0
-            ? 'Select at least one Nightlord.'
+          {choices.bosses.length === 0
+            ? 'Select at least one boss.'
             : `${matching} matching seed${matching === 1 ? '' : 's'}`}
         </p>
       </section>

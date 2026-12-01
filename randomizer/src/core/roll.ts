@@ -1,21 +1,21 @@
 /**
  * Picking a seed and its Deep of Night options from the player's choices.
  *
- * The Nightlord is picked with equal chance among the selected Nightlords, and
- * every other "random" choice among its possible values, counting only values
- * that still have at least one matching seed (Nightlord first, then map). The
- * seed is then picked uniformly among the seeds that match everything, so a
- * random special event comes up as often as it does among those seeds. A random hidden map is hidden once in HIDDEN_MAP_ODDS rolls.
+ * The boss (a Nightlord in its normal or Everdark version) is picked with
+ * equal chance among the ticked bosses, and a random map among the maps, each
+ * counting only values that still have at least one matching seed. The seed is
+ * then picked uniformly among the seeds that match everything, so a random
+ * special event comes up as often as it does among those seeds. A random
+ * hidden map is hidden once in HIDDEN_MAP_ODDS rolls.
  */
-import { MAPS, NIGHTLORDS, type Seed } from './seeds.ts';
+import { BOSSES, type Boss, MAPS, type Seed } from './seeds.ts';
 
 export type Random = 'random';
 export type YesNoRandom = 'yes' | 'no' | Random;
 
 export interface Choices {
-  /** Nightlords the roll picks from; one entry fixes the Nightlord. */
-  nightlords: readonly number[];
-  everdark: 'normal' | 'everdark' | Random;
+  /** Keys of the bosses the roll picks from (see BOSSES). */
+  bosses: readonly string[];
   map: number | Random;
   hiddenMap: YesNoRandom;
   /** Special event kind (see EVENTS), 'none' for no event. */
@@ -23,8 +23,7 @@ export interface Choices {
 }
 
 export const DEFAULT_CHOICES: Choices = {
-  nightlords: NIGHTLORDS.map((n) => n.id),
-  everdark: 'random',
+  bosses: BOSSES.map((b) => b.key),
   map: 'random',
   hiddenMap: 'random',
   event: 'random',
@@ -47,32 +46,32 @@ export function pick<T>(items: readonly T[], rng: Rng): T | undefined {
   return items[Math.min(items.length - 1, Math.floor(rng() * items.length))];
 }
 
-function hasEverdark(nightlord: number): boolean {
-  return NIGHTLORDS[nightlord]?.everdark ?? false;
-}
-
 function canHide(map: number): boolean {
   return MAPS[map]?.canHide ?? false;
 }
 
-/** The choices the page actually applies (Great Hollow cannot hide its map, etc.). */
+/** The ticked bosses, in list order. */
+export function selectedBosses(c: Choices): Boss[] {
+  return BOSSES.filter((b) => c.bosses.includes(b.key));
+}
+
+/** The choices the page actually applies (Great Hollow cannot hide its map). */
 export function effective(c: Choices): Choices {
   const out = { ...c };
   if (typeof out.map === 'number' && !canHide(out.map)) out.hiddenMap = 'no';
-  if (!out.nightlords.some(hasEverdark)) out.everdark = 'normal';
   return out;
 }
 
 /** Seeds compatible with the fixed (non-random) choices. */
 export function candidates(seeds: readonly Seed[], choices: Choices): Seed[] {
   const c = effective(choices);
+  const lords = new Set(selectedBosses(c).map((b) => b.nightlord));
   return seeds.filter(
     (s) =>
-      c.nightlords.includes(s.nightlord) &&
+      lords.has(s.nightlord) &&
       (c.map === 'random' || s.map === c.map) &&
       (c.event === 'random' || s.kind === (c.event === 'none' ? '' : c.event)) &&
-      // Asking for Everdark or a hidden map rules out what cannot have them.
-      (c.everdark !== 'everdark' || hasEverdark(s.nightlord)) &&
+      // Asking for a hidden map rules out the maps that cannot hide.
       (c.hiddenMap !== 'yes' || canHide(s.map)),
   );
 }
@@ -87,17 +86,20 @@ function narrow<K>(pool: Seed[], key: (s: Seed) => K, rng: Rng): Seed[] {
 export function roll(seeds: readonly Seed[], choices: Choices, rng: Rng): Roll | undefined {
   const c = effective(choices);
   let pool = candidates(seeds, c);
-  pool = narrow(pool, (s) => s.nightlord, rng);
+  const lords = new Set(pool.map((s) => s.nightlord));
+  const boss = pick(
+    selectedBosses(c).filter((b) => lords.has(b.nightlord)),
+    rng,
+  );
+  if (!boss) return undefined;
+  pool = pool.filter((s) => s.nightlord === boss.nightlord);
   if (c.map === 'random') pool = narrow(pool, (s) => s.map, rng);
   const seed = pick(pool, rng);
   if (!seed) return undefined;
-  const everdark =
-    hasEverdark(seed.nightlord) &&
-    (c.everdark === 'everdark' || (c.everdark === 'random' && rng() < 0.5));
   const hiddenMap =
     canHide(seed.map) &&
     (c.hiddenMap === 'yes' || (c.hiddenMap === 'random' && rng() < 1 / HIDDEN_MAP_ODDS));
-  return { seed, everdark, hiddenMap };
+  return { seed, everdark: boss.everdark, hiddenMap };
 }
 
 /** Cryptographically random numbers in [0, 1). */
