@@ -7,7 +7,7 @@ A native ME3 mod for **ELDEN RING NIGHTREIGN** (PC) that:
 
 IDs are the ones shown by [nightreign-seed-finder.com](https://nightreign-seed-finder.com/), for example `000`, `042` or `1105`.
 
-> **Status: 1.3.0.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the `"everdark"`, hidden map and hidden Nightlord options all work.
+> **Status: 1.4.0.** Tested live on exe 1.3.3.0: the requested map is used in regular expeditions and the Deep of Night, the Nightlord follows the seed (also for a co-op guest without the mod), and the `"everdark"`, hidden map and hidden Nightlord options all work.
 
 ## Install
 
@@ -68,6 +68,8 @@ The zip includes `randomizer.html`, a single page that works offline: double-cli
 * **Special event:** random, none, or a specific one such as Balancers Raid or Meteor Strike. Random keeps the events as common as they are among the matching seeds.
 
 It picks a matching Seed Finder seed, shows it (Re-roll for another), and **Save next_seed.json** writes `{"seedFinderID", "everdark", "hidden"}` for Restager. In Chrome and Edge you can save straight into the Restager folder; other browsers download the file. The seed's details stay behind a Spoiler section; **Reveal Nightlord** and then **Reveal version** uncover them one step at a time. The Nightlord is never hidden in this mode. Options with no matching seed are disabled.
+
+The page keeps your choices in its address (the part after `#`, base64-encoded so it doesn't spoil them at a glance): reload or bookmark it to start from the same choices.
 
 Source: `randomizer/` (React, Vite with vite-plugin-singlefile, vitest, Playwright). `pnpm test` runs the unit tests, `pnpm test:e2e` checks the built page over `file://` in Chrome.
 

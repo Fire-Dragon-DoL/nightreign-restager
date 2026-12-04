@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { decodeChoices, encodeChoices } from '../core/hash.ts';
 import { NEXT_SEED_FILE, nextSeedJson } from '../core/nextSeed.ts';
 import {
   bossChances,
   type Choices,
   candidates,
   cryptoRng,
-  DEFAULT_CHOICES,
   effective,
   type Roll,
   roll,
@@ -89,10 +89,8 @@ function nightlordName(id: number): string {
 }
 
 export function App() {
-  const [choices, setChoices] = useState<Choices>(DEFAULT_CHOICES);
-  const [result, setResult] = useState<Roll | undefined>(() =>
-    roll(SEEDS, DEFAULT_CHOICES, cryptoRng),
-  );
+  const [choices, setChoices] = useState<Choices>(() => decodeChoices(window.location.hash));
+  const [result, setResult] = useState<Roll | undefined>(() => roll(SEEDS, choices, cryptoRng));
   const [status, setStatus] = useState('');
   const [copied, setCopied] = useState(false);
   const [reveal, setReveal] = useState<Reveal>('none');
@@ -111,6 +109,26 @@ export function App() {
     setChoices(next);
     reroll(next);
   };
+
+  // Keep the URL in step so a reload or bookmark brings these choices back.
+  const current = useRef('');
+  useEffect(() => {
+    const hash = encodeChoices(choices);
+    current.current = hash;
+    if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
+  }, [choices]);
+
+  // A different fragment pasted into the address bar applies without a reload.
+  useEffect(() => {
+    const onHash = () => {
+      const next = decodeChoices(window.location.hash);
+      if (encodeChoices(next) === current.current) return;
+      setChoices(next);
+      reroll(next);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [reroll]);
 
   const change = (field: Field, value: string) =>
     update({ ...choices, [field]: parse(field, value) } as Choices);

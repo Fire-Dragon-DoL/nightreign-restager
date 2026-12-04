@@ -145,3 +145,28 @@ test('Depth uses the game odds and shows each boss chance', async ({ page }) => 
     await expect(page.getByTestId('json')).toContainText('"everdark": false');
   }
 });
+
+test('keeps the choices in the URL across a reload', async ({ page }) => {
+  await page.goto(page_url);
+  await page.selectOption('select[name=depth]', '4');
+  await page.getByRole('button', { name: 'None', exact: true }).click();
+  await page.getByLabel('Everdark Libra (Equilibrious Beast)').check();
+  await page.selectOption('select[name=map]', '3');
+  await page.selectOption('select[name=event]', 'none');
+  const hash = new URL(page.url()).hash;
+  expect(hash).toMatch(/^#[A-Za-z0-9_-]+$/);
+  expect(hash).not.toContain('depth');
+
+  await page.reload();
+  await expect(page.locator('select[name=depth]')).toHaveValue('4');
+  await expect(page.locator('select[name=map]')).toHaveValue('3');
+  await expect(page.locator('select[name=event]')).toHaveValue('none');
+  await expect(page.locator('input[name=boss]:checked')).toHaveCount(1);
+  await expect(page.getByLabel('Everdark Libra (Equilibrious Beast)')).toBeChecked();
+
+  // Opening a different saved URL in the same tab applies it.
+  await page.goto(page_url);
+  await expect(page.locator('select[name=depth]')).toHaveValue('normal');
+  await page.goto(`${page_url}${hash}`);
+  await expect(page.locator('select[name=depth]')).toHaveValue('4');
+});

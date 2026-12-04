@@ -37,6 +37,8 @@ USE
   "Save next_seed.json" into this folder. Re-roll for another seed. The
   details stay behind "Spoiler"; "Reveal Nightlord" and "Reveal version"
   uncover them one step at a time.
+  The address remembers your choices: reload or bookmark the page to
+  start from the same ones.
 
   After each expedition starts (about 45 seconds in), Restager\last_seed.json
   holds the map that was actually used (in Deep of Night also everdark
