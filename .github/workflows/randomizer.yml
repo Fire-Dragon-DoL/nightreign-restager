@@ -1,0 +1,35 @@
+# Checks the randomizer and that docs/randomizer.html (served by GitHub Pages
+# from docs/ on main) is the build of the committed randomizer/ sources.
+name: randomizer
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: randomizer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: randomizer/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: randomizer/.nvmrc
+          cache: pnpm
+          cache-dependency-path: randomizer/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+      - name: docs/randomizer.html is up to date
+        run: |
+          if ! cmp -s dist/index.html ../docs/randomizer.html; then
+            echo "::error file=docs/randomizer.html::Out of date: run ./build.sh (or build randomizer/ and copy dist/index.html to docs/randomizer.html) and commit it."
+            exit 1
+          fi
